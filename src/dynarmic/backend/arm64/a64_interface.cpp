@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <array>
+#include <string>
+#include <vector>
 #include <memory>
 #include <mutex>
 

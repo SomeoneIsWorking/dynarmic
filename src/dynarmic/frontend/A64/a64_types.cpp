@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <string>
+
 #include "dynarmic/frontend/A64/a64_types.h"
 
 #include <array>

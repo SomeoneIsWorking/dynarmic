@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <optional>
 #include <tuple>
 
 #include <mcl/assert.hpp>

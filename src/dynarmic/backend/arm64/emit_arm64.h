@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <optional>
 #include <array>
 #include <cstddef>
 #include <memory>

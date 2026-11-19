@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <string>
 #include <algorithm>
 #include <functional>
 #include <optional>

@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <string>
+
 #include "dynarmic/frontend/A32/a32_location_descriptor.h"
 
 #include <fmt/format.h>

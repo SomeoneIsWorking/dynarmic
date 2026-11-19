@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <tuple>
+
 #include "dynarmic/common/fp/unpacked.h"
 
 #include <algorithm>

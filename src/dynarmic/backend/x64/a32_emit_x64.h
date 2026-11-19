@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <map>
+#include <string>
 #include <array>
 #include <optional>
 #include <set>

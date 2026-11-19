@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <array>
+
 #include "dynarmic/backend/x64/a64_jitstate.h"
 
 #include <mcl/bit/bit_field.hpp>

@@ -3,6 +3,11 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <array>
+#include <memory>
+#include <string>
+#include <vector>
+
 #include "dynarmic/backend/x64/a32_emit_x64.h"
 
 #include <algorithm>

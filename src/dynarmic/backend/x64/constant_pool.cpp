@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <span>
+
 #include "dynarmic/backend/x64/constant_pool.h"
 
 #include <cstring>

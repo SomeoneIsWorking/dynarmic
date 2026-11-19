@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <string>
+
 #include "dynarmic/ir/opcodes.h"
 
 #include <array>

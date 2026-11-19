@@ -3,6 +3,10 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <array>
+#include <optional>
+#include <vector>
+
 #include "dynarmic/backend/x64/reg_alloc.h"
 
 #include <algorithm>

@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <functional>
+
 #include "dynarmic/backend/x64/block_of_code.h"
 
 #ifdef _WIN32

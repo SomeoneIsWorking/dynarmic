@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <optional>
 #include <mcl/bit_cast.hpp>
 #include <xbyak/xbyak.h>
 

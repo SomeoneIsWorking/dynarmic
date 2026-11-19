@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <string_view>
+
 #include "dynarmic/backend/x64/perf_map.h"
 
 #include <cstddef>

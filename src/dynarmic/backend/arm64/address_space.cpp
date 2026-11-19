@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <optional>
+#include <vector>
 #include <cstdio>
 
 #include <mcl/bit_cast.hpp>

@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <optional>
+
 #include "dynarmic/frontend/A64/translate/impl/impl.h"
 
 #include <mcl/bit/bit_count.hpp>

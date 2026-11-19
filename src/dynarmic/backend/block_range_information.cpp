@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <set>
+
 #include "dynarmic/backend/block_range_information.h"
 
 #include <boost/icl/interval_map.hpp>

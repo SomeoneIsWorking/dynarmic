@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <string>
+#include <vector>
+
 #include "dynarmic/common/x64_disassemble.h"
 
 #include <Zydis/Zydis.h>

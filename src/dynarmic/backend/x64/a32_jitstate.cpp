@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <array>
+
 #include "dynarmic/backend/x64/a32_jitstate.h"
 
 #include <mcl/assert.hpp>

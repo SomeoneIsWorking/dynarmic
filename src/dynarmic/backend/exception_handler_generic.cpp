@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <functional>
+
 #include "dynarmic/backend/exception_handler.h"
 
 namespace Dynarmic::Backend {
