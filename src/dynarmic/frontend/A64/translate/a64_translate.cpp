@@ -7,6 +7,7 @@
 
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 #include "dynarmic/frontend/A64/decoder/a64.h"
+#include "dynarmic/frontend/A64/translate/exclusive_analysis.h"
 #include "dynarmic/frontend/A64/translate/impl/impl.h"
 #include "dynarmic/ir/basic_block.h"
 #include "dynarmic/ir/terminal.h"
@@ -24,6 +25,7 @@ IR::Block Translate(LocationDescriptor descriptor, MemoryReadCodeFuncType memory
         const u64 pc = visitor.ir.current_location->PC();
 
         if (const auto instruction = memory_read_code(pc)) {
+            visitor.exclusive_by_value = IsExclusiveRead(*instruction) && IsExclusiveByValue(pc, memory_read_code);
             if (auto decoder = Decode<TranslatorVisitor>(*instruction)) {
                 should_continue = decoder->get().call(visitor, *instruction);
             } else {

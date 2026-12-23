@@ -358,6 +358,13 @@ void EmitExclusiveUnlock(BlockOfCode& code, const UserConfig& conf, Xbyak::Reg64
     EmitSpinLockUnlock(code, pointer, tmp);
 }
 
+/// Values of the JIT state's exclusive_state.
+enum : u8 {
+    ExclusiveNone = 0,
+    ExclusiveMonitored = 1,
+    ExclusiveByValue = 2,
+};
+
 template<typename UserConfig>
 void EmitExclusiveTestAndClear(BlockOfCode& code, const UserConfig& conf, Xbyak::Reg64 vaddr, Xbyak::Reg64 pointer, Xbyak::Reg64 tmp) {
     if (conf.HasOptimization(OptimizationFlag::Unsafe_IgnoreGlobalMonitor)) {
@@ -380,7 +387,7 @@ void EmitExclusiveTestAndClear(BlockOfCode& code, const UserConfig& conf, Xbyak:
 }
 
 inline bool IsOrdered(IR::AccType acctype) {
-    return acctype == IR::AccType::ORDERED || acctype == IR::AccType::ORDEREDRW || acctype == IR::AccType::LIMITEDORDERED;
+    return acctype == IR::AccType::ORDERED || acctype == IR::AccType::ORDEREDRW || acctype == IR::AccType::LIMITEDORDERED || acctype == IR::AccType::ATOMICBYVALUE;
 }
 
 }  // namespace

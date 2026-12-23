@@ -23,6 +23,8 @@ struct TranslatorVisitor final {
 
     A64::IREmitter ir;
     TranslationOptions options;
+    /// Whether the exclusive read being translated can do without the monitor.
+    bool exclusive_by_value = false;
 
     bool InterpretThisInstruction();
     bool UnpredictableInstruction();

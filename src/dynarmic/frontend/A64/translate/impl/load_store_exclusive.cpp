@@ -56,7 +56,8 @@ static bool ExclusiveSharedDecodeAndOperation(TranslatorVisitor& v, bool pair, s
         break;
     }
     case IR::MemOp::LOAD: {
-        const IR::UAnyU128 data = v.ExclusiveMem(address, dbytes, acctype);
+        const auto read_acctype = v.exclusive_by_value && datasize <= 64 ? IR::AccType::ATOMICBYVALUE : acctype;
+        const IR::UAnyU128 data = v.ExclusiveMem(address, dbytes, read_acctype);
         if (pair && elsize == 64) {
             v.X(64, Rt, v.ir.VectorGetElement(64, data, 0));
             v.X(64, *Rt2, v.ir.VectorGetElement(64, data, 1));

@@ -13,6 +13,7 @@ enum class AccType {
     STREAM,
     VECSTREAM,
     ATOMIC,
+    ATOMICBYVALUE,  // An exclusive read whose exclusive write may compare values instead of using the monitor
     ORDERED,
     ORDEREDRW,
     LIMITEDORDERED,

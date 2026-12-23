@@ -194,6 +194,8 @@ if ("A64" IN_LIST DYNARMIC_FRONTENDS)
         frontend/A64/decoder/a64.inc
         frontend/A64/translate/a64_translate.cpp
         frontend/A64/translate/a64_translate.h
+        frontend/A64/translate/exclusive_analysis.cpp
+        frontend/A64/translate/exclusive_analysis.h
         frontend/A64/translate/impl/a64_branch.cpp
         frontend/A64/translate/impl/a64_exception_generating.cpp
         frontend/A64/translate/impl/data_processing_addsub.cpp
