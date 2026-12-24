@@ -14,22 +14,22 @@ namespace {
 using Vector = std::array<u64, 2>;
 }
 
-std::optional<AxxEmitX64::DoNotFastmemMarker> AxxEmitX64::ShouldFastmem(AxxEmitContext& ctx, IR::Inst* inst) const {
-    if (!conf.fastmem_pointer || !exception_handler.SupportsFastmem()) {
+std::optional<DoNotFastmemMarker> AxxEmitX64::ShouldFastmem(AxxEmitContext& ctx, IR::Inst* inst) const {
+    if (!conf.fastmem_pointer || !supports_fastmem) {
         return std::nullopt;
     }
 
     const auto marker = std::make_tuple(ctx.Location(), inst->GetName());
-    if (do_not_fastmem.count(marker) > 0) {
+    if (IsKeptFromFastmem(marker)) {
         return std::nullopt;
     }
     return marker;
 }
 
 FakeCall AxxEmitX64::FastmemCallback(u64 rip_) {
-    const auto iter = fastmem_patch_info.find(rip_);
+    const auto iter = FastmemPatches().find(rip_);
 
-    if (iter == fastmem_patch_info.end()) {
+    if (iter == FastmemPatches().end()) {
         fmt::print("dynarmic: Segfault happened within JITted code at rip = {:016x}\n", rip_);
         fmt::print("Segfault wasn't at a fastmem patch location!\n");
         fmt::print("Now dumping code.......\n\n");
@@ -43,9 +43,7 @@ FakeCall AxxEmitX64::FastmemCallback(u64 rip_) {
     };
 
     if (iter->second.recompile) {
-        const auto marker = iter->second.marker;
-        do_not_fastmem.insert(marker);
-        InvalidateBasicBlocks({std::get<0>(marker)});
+        KeepFromFastmem(iter->second.marker);
     }
 
     return result;
@@ -73,7 +71,7 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
             if (ordered) {
                 code.mfence();
             }
-            Devirtualize<callback>(conf.callbacks).EmitCall(code);
+            UserCallback<callback>().EmitCall(code);
             code.ZeroExtendFrom(bitsize, code.ABI_RETURN);
         }
         EmitCheckMemoryAbort(ctx, inst);
@@ -106,7 +104,7 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
             code.L(*abort);
             code.call(wrapped_fn);
 
-            fastmem_patch_info.emplace(
+            AddFastmemPatch(
                 mcl::bit_cast<u64>(location),
                 FastmemPatchInfo{
                     mcl::bit_cast<u64>(code.getCurr()),
@@ -156,7 +154,7 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
             code.CallFunction(memory_write_128);
         } else {
             ctx.reg_alloc.HostCall(nullptr, {}, args[1], args[2]);
-            Devirtualize<callback>(conf.callbacks).EmitCall(code);
+            UserCallback<callback>().EmitCall(code);
         }
         if (ordered) {
             code.mfence();
@@ -193,7 +191,7 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
             code.L(*abort);
             code.call(wrapped_fn);
 
-            fastmem_patch_info.emplace(
+            AddFastmemPatch(
                 mcl::bit_cast<u64>(location),
                 FastmemPatchInfo{
                     mcl::bit_cast<u64>(code.getCurr()),
@@ -233,7 +231,7 @@ void AxxEmitX64::EmitExclusiveReadMemory(AxxEmitContext& ctx, IR::Inst* inst) {
         ctx.reg_alloc.HostCall(inst, {}, args[1]);
 
         code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], u8(1));
-        code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(&conf));
+        EmitLoadUserConfig(code.ABI_PARAM1);
         if (ordered) {
             code.mfence();
         }
@@ -251,7 +249,7 @@ void AxxEmitX64::EmitExclusiveReadMemory(AxxEmitContext& ctx, IR::Inst* inst) {
         ctx.reg_alloc.HostCall(nullptr);
 
         code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], u8(1));
-        code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(&conf));
+        EmitLoadUserConfig(code.ABI_PARAM1);
         ctx.reg_alloc.AllocStackSpace(16 + ABI_SHADOW_SPACE);
         code.lea(code.ABI_PARAM3, ptr[rsp + ABI_SHADOW_SPACE]);
         if (ordered) {
@@ -293,7 +291,7 @@ void AxxEmitX64::EmitExclusiveWriteMemory(AxxEmitContext& ctx, IR::Inst* inst) {
     code.cmp(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], u8(0));
     code.je(end);
     code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], u8(0));
-    code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(&conf));
+    EmitLoadUserConfig(code.ABI_PARAM1);
     if constexpr (bitsize != 128) {
         using T = mcl::unsigned_integer_of_size<bitsize>;
 
@@ -335,7 +333,7 @@ void AxxEmitX64::EmitExclusiveWriteMemory(AxxEmitContext& ctx, IR::Inst* inst) {
 template<std::size_t bitsize, auto callback>
 void AxxEmitX64::EmitExclusiveReadMemoryInline(AxxEmitContext& ctx, IR::Inst* inst) {
     ASSERT(conf.global_monitor && conf.fastmem_pointer);
-    if (!exception_handler.SupportsFastmem()) {
+    if (!supports_fastmem) {
         EmitExclusiveReadMemory<bitsize, callback>(ctx, inst);
         return;
     }
@@ -368,7 +366,7 @@ void AxxEmitX64::EmitExclusiveReadMemoryInline(AxxEmitContext& ctx, IR::Inst* in
         EmitExclusiveLock(code, conf, tmp, tmp2.cvt32());
 
         code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveMonitored);
-        code.mov(tmp, mcl::bit_cast<u64>(GetExclusiveMonitorAddressPointer(conf.global_monitor, conf.processor_id)));
+        EmitLoadMonitorAddressPointer(tmp);
         code.mov(qword[tmp], vaddr);
     }
 
@@ -381,7 +379,7 @@ void AxxEmitX64::EmitExclusiveReadMemoryInline(AxxEmitContext& ctx, IR::Inst* in
         // The locked read of a monitored address also keeps it behind the write to the monitor.
         const auto location = EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, !by_value);
 
-        fastmem_patch_info.emplace(
+        AddFastmemPatch(
             mcl::bit_cast<u64>(location),
             FastmemPatchInfo{
                 mcl::bit_cast<u64>(code.getCurr()),
@@ -406,7 +404,7 @@ void AxxEmitX64::EmitExclusiveReadMemoryInline(AxxEmitContext& ctx, IR::Inst* in
     if (by_value) {
         code.mov(qword[r15 + offsetof(AxxJitState, exclusive_value)], Xbyak::Reg64{value_idx});
     } else {
-        code.mov(tmp, mcl::bit_cast<u64>(GetExclusiveMonitorValuePointer(conf.global_monitor, conf.processor_id)));
+        EmitLoadMonitorValuePointer(tmp);
         EmitWriteMemoryMov<bitsize>(code, tmp, value_idx, false);
 
         EmitExclusiveUnlock(code, conf, tmp, tmp2.cvt32());
@@ -424,7 +422,7 @@ void AxxEmitX64::EmitExclusiveReadMemoryInline(AxxEmitContext& ctx, IR::Inst* in
 template<std::size_t bitsize, auto callback>
 void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* inst) {
     ASSERT(conf.global_monitor && conf.fastmem_pointer);
-    if (!exception_handler.SupportsFastmem()) {
+    if (!supports_fastmem) {
         EmitExclusiveWriteMemory<bitsize, callback>(ctx, inst);
         return;
     }
@@ -494,7 +492,7 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
                 code.L(*abort);
                 code.call(wrapped_fn);
 
-                fastmem_patch_info.emplace(
+                AddFastmemPatch(
                     mcl::bit_cast<u64>(location),
                     FastmemPatchInfo{
                         mcl::bit_cast<u64>(code.getCurr()),
@@ -529,13 +527,11 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
         code.cmp(qword[r15 + offsetof(AxxJitState, exclusive_address)], vaddr);
         code.jne(done, code.T_NEAR);
 
-        // Monitored reservations of the address end before the write, as with a monitored write.
+        // Monitored reservations of the address end before the write, as with a monitored write. One of this processor
+        // is from an earlier read and ends too.
         code.mov(tmp, mcl::bit_cast<u64>(GetExclusiveMonitorAddressPointer(conf.global_monitor, 0)));
         const size_t processor_count = GetExclusiveMonitorProcessorCount(conf.global_monitor);
         for (size_t index = 0; index < processor_count; ++index) {
-            if (index == conf.processor_id) {
-                continue;
-            }
             code.cmp(qword[tmp + index * sizeof(VAddr)], vaddr);
             code.je(reserved);
         }
@@ -554,7 +550,7 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
     SharedLabel unlock = GenSharedLabel();
     EmitExclusiveLock(code, conf, tmp, eax);
 
-    code.mov(tmp, mcl::bit_cast<u64>(GetExclusiveMonitorAddressPointer(conf.global_monitor, conf.processor_id)));
+    EmitLoadMonitorAddressPointer(tmp);
     code.cmp(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveNone);
     code.je(*unlock, code.T_NEAR);
     code.cmp(qword[tmp], vaddr);
@@ -563,7 +559,7 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
     EmitExclusiveTestAndClear(code, conf, vaddr, tmp, rax);
 
     code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveNone);
-    code.mov(tmp, mcl::bit_cast<u64>(GetExclusiveMonitorValuePointer(conf.global_monitor, conf.processor_id)));
+    EmitLoadMonitorValuePointer(tmp);
 
     if constexpr (bitsize == 128) {
         code.mov(rax, qword[tmp + 0]);

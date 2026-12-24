@@ -221,13 +221,39 @@ bool IsUnderRosetta() {
 
 BlockOfCode::BlockOfCode(RunCodeCallbacks cb, JitStateInfo jsi, size_t total_code_size, std::function<void(BlockOfCode&)> rcp)
         : Xbyak::CodeGenerator(total_code_size, nullptr, &s_allocator)
-        , cb(std::move(cb))
+        , cb(std::make_shared<const RunCodeCallbacks>(std::move(cb)))
         , jsi(jsi)
-        , constant_pool(*this, CONSTANT_POOL_SIZE)
+        , region_end(total_code_size)
+        , constant_pool(std::make_shared<ConstantPool>(*this, CONSTANT_POOL_SIZE))
         , host_features(GetHostFeatures()) {
     EnableWriting();
     EnsureMemoryCommitted(PRELUDE_COMMIT_SIZE);
     GenRunCode(rcp);
+}
+
+BlockOfCode::BlockOfCode(BlockOfCode& primary)
+        : Xbyak::CodeGenerator(primary.maxSize_, primary.top_)
+        , cb(primary.cb)
+        , jsi(primary.jsi)
+        , prelude_complete(true)
+        , code_begin(primary.code_begin)
+        , region_end(0)
+        , constant_pool(primary.constant_pool)
+        , run_code(primary.run_code)
+        , step_code(primary.step_code)
+        , return_from_run_code(primary.return_from_run_code)
+        , host_features(primary.host_features) {
+    ASSERT(primary.prelude_complete);
+}
+
+void BlockOfCode::SetRegion(size_t begin, size_t size) {
+    ASSERT(begin + size <= maxSize_);
+    setSize(begin);
+    region_end = begin + size;
+#ifdef _WIN32
+    committed_size = begin;
+#endif
+    EnsureMemoryCommitted(size);
 }
 
 void BlockOfCode::PreludeComplete() {
@@ -264,10 +290,7 @@ void BlockOfCode::ClearCache() {
 
 size_t BlockOfCode::SpaceRemaining() const {
     ASSERT(prelude_complete);
-    const u8* current_ptr = getCurr<const u8*>();
-    if (current_ptr >= &top_[maxSize_])
-        return 0;
-    return &top_[maxSize_] - current_ptr;
+    return size_ < region_end ? region_end - size_ : 0;
 }
 
 void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
@@ -320,8 +343,8 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     mov(r15, ABI_PARAM1);
     mov(rbx, ABI_PARAM2);  // save temporarily in non-volatile register
 
-    if (cb.enable_cycle_counting) {
-        cb.GetTicksRemaining->EmitCall(*this);
+    if (cb->enable_cycle_counting) {
+        cb->GetTicksRemaining->EmitCall(*this);
         mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)], ABI_RETURN);
         mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], ABI_RETURN);
     }
@@ -341,7 +364,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     mov(r15, ABI_PARAM1);
 
-    if (cb.enable_cycle_counting) {
+    if (cb->enable_cycle_counting) {
         mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)], 1);
         mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 1);
     }
@@ -363,11 +386,11 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     cmp(dword[r15 + jsi.offsetof_halt_reason], 0);
     jne(return_to_caller);
-    if (cb.enable_cycle_counting) {
+    if (cb->enable_cycle_counting) {
         cmp(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 0);
         jng(return_to_caller);
     }
-    cb.LookupBlock->EmitCall(*this);
+    cb->LookupBlock->EmitCall(*this);
     jmp(ABI_RETURN);
 
     align();
@@ -375,12 +398,12 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     cmp(dword[r15 + jsi.offsetof_halt_reason], 0);
     jne(return_to_caller_mxcsr_already_exited);
-    if (cb.enable_cycle_counting) {
+    if (cb->enable_cycle_counting) {
         cmp(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 0);
         jng(return_to_caller_mxcsr_already_exited);
     }
     SwitchMxcsrOnEntry();
-    cb.LookupBlock->EmitCall(*this);
+    cb->LookupBlock->EmitCall(*this);
     jmp(ABI_RETURN);
 
     align();
@@ -393,8 +416,8 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     return_from_run_code[MXCSR_ALREADY_EXITED | FORCE_RETURN] = getCurr<const void*>();
     L(return_to_caller_mxcsr_already_exited);
 
-    if (cb.enable_cycle_counting) {
-        cb.AddTicks->EmitCall(*this, [this](RegList param) {
+    if (cb->enable_cycle_counting) {
+        cb->AddTicks->EmitCall(*this, [this](RegList param) {
             mov(param[0], qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)]);
             sub(param[0], qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)]);
         });
@@ -431,22 +454,22 @@ void BlockOfCode::LeaveStandardASIMD() {
 }
 
 void BlockOfCode::UpdateTicks() {
-    if (!cb.enable_cycle_counting) {
+    if (!cb->enable_cycle_counting) {
         return;
     }
 
-    cb.AddTicks->EmitCall(*this, [this](RegList param) {
+    cb->AddTicks->EmitCall(*this, [this](RegList param) {
         mov(param[0], qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)]);
         sub(param[0], qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)]);
     });
 
-    cb.GetTicksRemaining->EmitCall(*this);
+    cb->GetTicksRemaining->EmitCall(*this);
     mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)], ABI_RETURN);
     mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], ABI_RETURN);
 }
 
 void BlockOfCode::LookupBlock() {
-    cb.LookupBlock->EmitCall(*this);
+    cb->LookupBlock->EmitCall(*this);
 }
 
 void BlockOfCode::LoadRequiredFlagsForCondFromRax(IR::Cond cond) {
@@ -501,7 +524,7 @@ void BlockOfCode::LoadRequiredFlagsForCondFromRax(IR::Cond cond) {
 }
 
 Xbyak::Address BlockOfCode::Const(const Xbyak::AddressFrame& frame, u64 lower, u64 upper) {
-    return constant_pool.GetConstant(frame, lower, upper);
+    return constant_pool->GetConstant(frame, lower, upper);
 }
 
 CodePtr BlockOfCode::GetCodeBegin() const {

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -17,6 +18,7 @@
 #include "dynarmic/backend/x64/block_of_code.h"
 #include "dynarmic/backend/x64/hostloc.h"
 #include "dynarmic/backend/x64/oparg.h"
+#include "dynarmic/backend/x64/stack_layout.h"
 #include "dynarmic/ir/cond.h"
 #include "dynarmic/ir/microinstruction.h"
 #include "dynarmic/ir/value.h"
@@ -103,6 +105,7 @@ private:
     IR::Value value;
 };
 
+/// Allocates registers for one block after the other: every value of a block is gone at its end.
 class RegAlloc final {
 public:
     using ArgumentInfo = std::array<Argument, IR::max_arg_count>;
@@ -174,6 +177,10 @@ private:
     HostLoc FindFreeSpill() const;
 
     std::vector<HostLocInfo> hostloc_info;
+    /// Locations before this one are all that held anything in this block.
+    size_t used_locations = 0;
+    /// Changed since the last end of an allocation scope.
+    std::bitset<NonSpillHostLocCount + SpillCount> touched;
     HostLocInfo& LocInfo(HostLoc loc);
     const HostLocInfo& LocInfo(HostLoc loc) const;
 

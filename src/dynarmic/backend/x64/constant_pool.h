@@ -7,6 +7,7 @@
 
 #include <bit>
 #include <cstddef>
+#include <mutex>
 #include <span>
 #include <utility>
 
@@ -22,6 +23,7 @@ class BlockOfCode;
 /// It places constants into this block of memory, returning the address
 /// of the memory location where the constant is placed. If the constant
 /// already exists, its memory location is reused.
+/// Several emitters may share it.
 class ConstantPool final {
 public:
     ConstantPool(BlockOfCode& code, size_t size);
@@ -42,7 +44,7 @@ private:
 
     tsl::robin_map<ConstantT, void*, ConstantHash> constant_info;
 
-    BlockOfCode& code;
+    std::mutex mutex;
     std::span<ConstantT> pool;
     std::size_t insertion_point;
 };

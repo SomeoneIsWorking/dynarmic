@@ -56,8 +56,31 @@ public:
     void EmitCallWithReturnPointer(BlockOfCode& code, std::function<void(Xbyak::Reg64, RegList)> fn) const override;
 
 private:
+    friend class StateCallback;
+
     void (*fn)();
     u64 arg;
+};
+
+/// Takes its first argument from the JIT state, so that several processors can run the code that calls it.
+class StateCallback final : public Callback {
+public:
+    template<typename Function>
+    StateCallback(Function fn, size_t offset)
+            : fn(reinterpret_cast<void (*)()>(fn)), offset(offset) {}
+
+    /// The same function as `callback`, whose argument is a pointer kept in the JIT state.
+    StateCallback(const ArgCallback& callback, size_t offset)
+            : fn(callback.fn), offset(offset) {}
+
+    using Callback::EmitCall;
+
+    void EmitCall(BlockOfCode& code, std::function<void(RegList)> fn) const override;
+    void EmitCallWithReturnPointer(BlockOfCode& code, std::function<void(Xbyak::Reg64, RegList)> fn) const override;
+
+private:
+    void (*fn)();
+    size_t offset;
 };
 
 }  // namespace Dynarmic::Backend::X64

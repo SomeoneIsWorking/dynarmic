@@ -14,7 +14,10 @@
 
 #include "dynarmic/backend/block_range_information.h"
 #include "dynarmic/backend/x64/a32_jitstate.h"
+#include "dynarmic/backend/x64/devirtualize.h"
 #include "dynarmic/backend/x64/emit_x64.h"
+#include "dynarmic/backend/x64/fallback_table.h"
+#include "dynarmic/backend/x64/fastmem_patch.h"
 #include "dynarmic/frontend/A32/a32_location_descriptor.h"
 #include "dynarmic/interface/A32/a32.h"
 #include "dynarmic/interface/A32/config.h"
@@ -74,9 +77,9 @@ protected:
     void (*memory_read_128)() = nullptr;   // Dummy
     void (*memory_write_128)() = nullptr;  // Dummy
 
-    std::map<std::tuple<bool, size_t, int, int>, void (*)()> read_fallbacks;
-    std::map<std::tuple<bool, size_t, int, int>, void (*)()> write_fallbacks;
-    std::map<std::tuple<bool, size_t, int, int>, void (*)()> exclusive_write_fallbacks;
+    FallbackTable read_fallbacks;
+    FallbackTable write_fallbacks;
+    FallbackTable exclusive_write_fallbacks;
     void GenFastmemFallbacks();
 
     const void* terminal_handler_pop_rsb_hint;
@@ -97,15 +100,15 @@ protected:
     std::string LocationDescriptorToFriendlyName(const IR::LocationDescriptor&) const override;
 
     // Fastmem information
-    using DoNotFastmemMarker = std::tuple<IR::LocationDescriptor, unsigned>;
-    struct FastmemPatchInfo {
-        u64 resume_rip;
-        u64 callback;
-        DoNotFastmemMarker marker;
-        bool recompile;
-    };
     tsl::robin_map<u64, FastmemPatchInfo> fastmem_patch_info;
     std::set<DoNotFastmemMarker> do_not_fastmem;
+    const tsl::robin_map<u64, FastmemPatchInfo>& FastmemPatches() const { return fastmem_patch_info; }
+    void AddFastmemPatch(u64 rip, const FastmemPatchInfo& info) { fastmem_patch_info.emplace(rip, info); }
+    bool IsKeptFromFastmem(const DoNotFastmemMarker& marker) const { return do_not_fastmem.contains(marker); }
+    void KeepFromFastmem(DoNotFastmemMarker marker) {
+        do_not_fastmem.insert(marker);
+        InvalidateBasicBlocks({std::get<0>(marker)});
+    }
     std::optional<DoNotFastmemMarker> ShouldFastmem(A32EmitContext& ctx, IR::Inst* inst) const;
     FakeCall FastmemCallback(u64 rip);
 
@@ -136,12 +139,16 @@ protected:
     void EmitTerminalImpl(IR::Term::CheckBit terminal, IR::LocationDescriptor initial_location, bool is_single_step) override;
     void EmitTerminalImpl(IR::Term::CheckHalt terminal, IR::LocationDescriptor initial_location, bool is_single_step) override;
 
-    // Patching
-    void Unpatch(const IR::LocationDescriptor& target_desc) override;
-    void EmitPatchJg(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
-    void EmitPatchJz(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
-    void EmitPatchJmp(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
-    void EmitPatchMovRcx(CodePtr target_code_ptr = nullptr) override;
+    void EmitReturnToDispatchAt(const IR::LocationDescriptor& location);
+    void InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& locations);
+
+    template<auto callback>
+    ArgCallback UserCallback() const {
+        return Devirtualize<callback>(conf.callbacks);
+    }
+    void EmitLoadUserConfig(Xbyak::Reg64 reg);
+    void EmitLoadMonitorAddressPointer(Xbyak::Reg64 reg);
+    void EmitLoadMonitorValuePointer(Xbyak::Reg64 reg);
 };
 
 }  // namespace Dynarmic::Backend::X64

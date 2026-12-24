@@ -20,6 +20,7 @@
 #include <xbyak/xbyak_util.h>
 
 #include "dynarmic/backend/exception_handler.h"
+#include "dynarmic/backend/x64/block_registry.h"
 #include "dynarmic/backend/x64/reg_alloc.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/ir/location_descriptor.h"
@@ -73,12 +74,11 @@ inline SharedLabel GenSharedLabel() {
 
 class EmitX64 {
 public:
-    struct BlockDescriptor {
-        CodePtr entrypoint;  // Entrypoint of emitted code
-        size_t size;         // Length in bytes of emitted code
-    };
+    using BlockDescriptor = BlockRegistry::Descriptor;
 
     explicit EmitX64(BlockOfCode& code);
+    /// Emits into the same code as another, through a cursor of its own.
+    EmitX64(BlockOfCode& code, const EmitX64& primary);
     virtual ~EmitX64();
 
     /// Looks up an emitted host block in the cache.
@@ -121,25 +121,24 @@ protected:
     virtual void EmitTerminalImpl(IR::Term::CheckBit terminal, IR::LocationDescriptor initial_location, bool is_single_step) = 0;
     virtual void EmitTerminalImpl(IR::Term::CheckHalt terminal, IR::LocationDescriptor initial_location, bool is_single_step) = 0;
 
-    // Patching
-    struct PatchInformation {
-        std::vector<CodePtr> jg;
-        std::vector<CodePtr> jz;
-        std::vector<CodePtr> jmp;
-        std::vector<CodePtr> mov_rcx;
+    // Links between blocks
+    enum class Link {
+        Jmp,
+        Jz,
+        Jg,
+        /// Puts the target's address into rcx.
+        Rcx,
     };
-    void Patch(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr);
-    virtual void Unpatch(const IR::LocationDescriptor& target_desc);
-    virtual void EmitPatchJg(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) = 0;
-    virtual void EmitPatchJz(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) = 0;
-    virtual void EmitPatchJmp(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) = 0;
-    virtual void EmitPatchMovRcx(CodePtr target_code_ptr = nullptr) = 0;
+    /// Emits a jump that goes on to the next instruction for as long as the target is not known.
+    void EmitLink(const IR::LocationDescriptor& target, Link link);
 
     // State
     BlockOfCode& code;
     ExceptionHandler exception_handler;
-    tsl::robin_map<IR::LocationDescriptor, BlockDescriptor> block_descriptors;
-    tsl::robin_map<IR::LocationDescriptor, PatchInformation> patch_information;
+    bool supports_fastmem;
+    std::shared_ptr<BlockRegistry> registry;
+    /// Links of the block being emitted.
+    std::vector<BlockRegistry::Link> new_links;
 };
 
 }  // namespace Dynarmic::Backend::X64

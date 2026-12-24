@@ -38,4 +38,21 @@ void ArgCallback::EmitCallWithReturnPointer(BlockOfCode& code, std::function<voi
     code.CallFunction(fn);
 }
 
+void StateCallback::EmitCall(BlockOfCode& code, std::function<void(RegList)> l) const {
+    l({code.ABI_PARAM2, code.ABI_PARAM3, code.ABI_PARAM4});
+    code.mov(code.ABI_PARAM1, code.qword[code.r15 + offset]);
+    code.CallFunction(fn);
+}
+
+void StateCallback::EmitCallWithReturnPointer(BlockOfCode& code, std::function<void(Xbyak::Reg64, RegList)> l) const {
+#if defined(WIN32) && !defined(__MINGW64__)
+    l(code.ABI_PARAM2, {code.ABI_PARAM3, code.ABI_PARAM4});
+    code.mov(code.ABI_PARAM1, code.qword[code.r15 + offset]);
+#else
+    l(code.ABI_PARAM1, {code.ABI_PARAM3, code.ABI_PARAM4});
+    code.mov(code.ABI_PARAM2, code.qword[code.r15 + offset]);
+#endif
+    code.CallFunction(fn);
+}
+
 }  // namespace Dynarmic::Backend::X64

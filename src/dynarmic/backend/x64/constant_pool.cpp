@@ -14,7 +14,7 @@
 namespace Dynarmic::Backend::X64 {
 
 ConstantPool::ConstantPool(BlockOfCode& code, size_t size)
-        : code(code), insertion_point(0) {
+        : insertion_point(0) {
     code.EnsureMemoryCommitted(align_size + size);
     code.int3();
     code.align(align_size);
@@ -23,6 +23,7 @@ ConstantPool::ConstantPool(BlockOfCode& code, size_t size)
 }
 
 Xbyak::Address ConstantPool::GetConstant(const Xbyak::AddressFrame& frame, u64 lower, u64 upper) {
+    const std::lock_guard lock{mutex};
     const auto constant = ConstantT(lower, upper);
     auto iter = constant_info.find(constant);
     if (iter == constant_info.end()) {
@@ -32,7 +33,7 @@ Xbyak::Address ConstantPool::GetConstant(const Xbyak::AddressFrame& frame, u64 l
         iter = constant_info.insert({constant, &target_constant}).first;
         ++insertion_point;
     }
-    return frame[code.rip + iter->second];
+    return frame[Xbyak::util::rip + iter->second];
 }
 
 }  // namespace Dynarmic::Backend::X64

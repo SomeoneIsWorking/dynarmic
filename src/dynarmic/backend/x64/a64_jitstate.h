@@ -11,6 +11,7 @@
 
 #include "dynarmic/backend/x64/nzcv_util.h"
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
+#include "dynarmic/interface/A64/config.h"
 
 namespace Dynarmic::Backend::X64 {
 
@@ -61,6 +62,16 @@ struct A64JitState {
         rsb_location_descriptors.fill(0xFFFFFFFFFFFFFFFFull);
         rsb_codeptrs.fill(0);
     }
+
+    // What belongs to one processor: translated code finds it here, so that all of them can run the same code.
+    A64::UserConfig* conf = nullptr;
+    A64::UserCallbacks* callbacks = nullptr;
+    void* jit = nullptr;
+    void* fast_dispatch_table = nullptr;
+    const u64* tpidrro_el0 = nullptr;
+    u64* tpidr_el0 = nullptr;
+    u64* monitor_address = nullptr;
+    void* monitor_value = nullptr;
 
     u32 fpsr_exc = 0;
     u32 fpsr_qc = 0;

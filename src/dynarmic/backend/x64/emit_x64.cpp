@@ -41,18 +41,18 @@ void EmitContext::EraseInstruction(IR::Inst* inst) {
 }
 
 EmitX64::EmitX64(BlockOfCode& code)
-        : code(code) {
+        : code(code), registry(std::make_shared<BlockRegistry>(code.getCode(), code.GetReturnFromRunCodeAddress())) {
     exception_handler.Register(code);
+    supports_fastmem = exception_handler.SupportsFastmem();
 }
+
+EmitX64::EmitX64(BlockOfCode& code, const EmitX64& primary)
+        : code(code), supports_fastmem(primary.supports_fastmem), registry(primary.registry) {}
 
 EmitX64::~EmitX64() = default;
 
 std::optional<EmitX64::BlockDescriptor> EmitX64::GetBasicBlock(IR::LocationDescriptor descriptor) const {
-    const auto iter = block_descriptors.find(descriptor);
-    if (iter == block_descriptors.end()) {
-        return std::nullopt;
-    }
-    return iter->second;
+    return registry->Find(descriptor);
 }
 
 void EmitX64::EmitVoid(EmitContext&, IR::Inst*) {
@@ -79,17 +79,11 @@ void EmitX64::EmitCallHostFunction(EmitContext& ctx, IR::Inst* inst) {
 void EmitX64::PushRSBHelper(Xbyak::Reg64 loc_desc_reg, Xbyak::Reg64 index_reg, IR::LocationDescriptor target) {
     using namespace Xbyak::util;
 
-    const auto iter = block_descriptors.find(target);
-    CodePtr target_code_ptr = iter != block_descriptors.end()
-                                ? iter->second.entrypoint
-                                : code.GetReturnFromRunCodeAddress();
-
     code.mov(index_reg.cvt32(), dword[r15 + code.GetJitStateInfo().offsetof_rsb_ptr]);
 
     code.mov(loc_desc_reg, target.Value());
 
-    patch_information[target].mov_rcx.push_back(code.getCurr());
-    EmitPatchMovRcx(target_code_ptr);
+    EmitLink(target, Link::Rcx);
 
     code.mov(qword[r15 + index_reg * 8 + code.GetJitStateInfo().offsetof_rsb_location_descriptors], loc_desc_reg);
     code.mov(qword[r15 + index_reg * 8 + code.GetJitStateInfo().offsetof_rsb_codeptrs], rcx);
@@ -335,12 +329,13 @@ Xbyak::Label EmitX64::EmitCond(IR::Cond cond) {
 }
 
 EmitX64::BlockDescriptor EmitX64::RegisterBlock(const IR::LocationDescriptor& descriptor, CodePtr entrypoint, size_t size) {
-    PerfMapRegister(entrypoint, code.getCurr(), LocationDescriptorToFriendlyName(descriptor));
-    Patch(descriptor, entrypoint);
-
-    BlockDescriptor block_desc{entrypoint, size};
-    block_descriptors.insert({IR::LocationDescriptor{descriptor.Value()}, block_desc});
-    return block_desc;
+    if (PerfMapIsEnabled()) {
+        PerfMapRegister(entrypoint, static_cast<const u8*>(entrypoint) + size, LocationDescriptorToFriendlyName(descriptor));
+    }
+    const BlockDescriptor block{entrypoint, size};
+    registry->Add(descriptor, block, new_links);
+    new_links.clear();
+    return block;
 }
 
 void EmitX64::EmitTerminal(IR::Terminal terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
@@ -354,42 +349,32 @@ void EmitX64::EmitTerminal(IR::Terminal terminal, IR::LocationDescriptor initial
     });
 }
 
-void EmitX64::Patch(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr) {
-    const CodePtr save_code_ptr = code.getCurr();
-    const PatchInformation& patch_info = patch_information[target_desc];
-
-    for (CodePtr location : patch_info.jg) {
-        code.SetCodePtr(location);
-        EmitPatchJg(target_desc, target_code_ptr);
+void EmitX64::EmitLink(const IR::LocationDescriptor& target, Link link) {
+    const size_t opcode_size = link == Link::Jmp ? 1 : link == Link::Rcx ? 3 : 2;
+    while ((code.getCurr<size_t>() + opcode_size) % sizeof(s32) != 0) {
+        code.nop();
     }
-
-    for (CodePtr location : patch_info.jz) {
-        code.SetCodePtr(location);
-        EmitPatchJz(target_desc, target_code_ptr);
+    switch (link) {
+    case Link::Jmp:
+        code.db(0xE9);
+        break;
+    case Link::Jz:
+        code.dw(0x840F);
+        break;
+    case Link::Jg:
+        code.dw(0x8F0F);
+        break;
+    case Link::Rcx:
+        code.db(0x48);
+        code.dw(0x0D8D);
+        break;
     }
-
-    for (CodePtr location : patch_info.jmp) {
-        code.SetCodePtr(location);
-        EmitPatchJmp(target_desc, target_code_ptr);
-    }
-
-    for (CodePtr location : patch_info.mov_rcx) {
-        code.SetCodePtr(location);
-        EmitPatchMovRcx(target_code_ptr);
-    }
-
-    code.SetCodePtr(save_code_ptr);
-}
-
-void EmitX64::Unpatch(const IR::LocationDescriptor& target_desc) {
-    if (patch_information.count(target_desc)) {
-        Patch(target_desc, nullptr);
-    }
+    new_links.push_back({static_cast<u32>(code.getCurr() - code.getCode()), link == Link::Rcx, target});
+    code.dd(0);
 }
 
 void EmitX64::ClearCache() {
-    block_descriptors.clear();
-    patch_information.clear();
+    registry->Clear();
 
     PerfMapClear();
 }
@@ -401,14 +386,7 @@ void EmitX64::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>
     };
 
     for (const auto& descriptor : locations) {
-        const auto it = block_descriptors.find(descriptor);
-        if (it == block_descriptors.end()) {
-            continue;
-        }
-
-        Unpatch(descriptor);
-
-        block_descriptors.erase(it);
+        registry->Remove(descriptor);
     }
 }
 

@@ -38,7 +38,8 @@ struct RunCodeCallbacks {
 class BlockOfCode final : public Xbyak::CodeGenerator {
 public:
     BlockOfCode(RunCodeCallbacks cb, JitStateInfo jsi, size_t total_code_size, std::function<void(BlockOfCode&)> rcp);
-    BlockOfCode(const BlockOfCode&) = delete;
+    /// The same code through another cursor, which starts to emit at the region it is given.
+    explicit BlockOfCode(BlockOfCode& primary);
 
     /// Call when external emitters have finished emitting their preludes.
     void PreludeComplete();
@@ -50,6 +51,8 @@ public:
 
     /// Clears this block of code and resets code pointer to beginning.
     void ClearCache();
+    /// Emits from here on into `size` bytes at `begin`, an offset from the start of the code.
+    void SetRegion(size_t begin, size_t size);
     /// Calculates how much space is remaining to use.
     size_t SpaceRemaining() const;
     /// Ensure at least codesize bytes of code cache memory are committed at the current code_ptr.
@@ -179,17 +182,18 @@ public:
     }
 
 private:
-    RunCodeCallbacks cb;
+    std::shared_ptr<const RunCodeCallbacks> cb;
     JitStateInfo jsi;
 
     bool prelude_complete = false;
     CodePtr code_begin = nullptr;
+    size_t region_end;
 
 #ifdef _WIN32
     size_t committed_size = 0;
 #endif
 
-    ConstantPool constant_pool;
+    std::shared_ptr<ConstantPool> constant_pool;
 
     using RunCodeFuncType = HaltReason (*)(void*, CodePtr);
     RunCodeFuncType run_code = nullptr;

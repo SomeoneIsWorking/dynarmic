@@ -30,6 +30,7 @@ if ("A64" IN_LIST DYNARMIC_FRONTENDS)
         A64/misaligned_page_table.cpp
         A64/test_exclusive.cpp
         A64/test_invalidation.cpp
+        A64/test_shared_translations.cpp
         A64/testenv.h
     )
 endif()

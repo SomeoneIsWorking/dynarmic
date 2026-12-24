@@ -11,6 +11,9 @@
 
 namespace Dynarmic::Backend::X64 {
 
+/// Whether PERF_BUILDID_DIR names a folder for the map.
+bool PerfMapIsEnabled();
+
 namespace detail {
 void PerfMapRegister(const void* start, const void* end, std::string_view friendly_name);
 }  // namespace detail

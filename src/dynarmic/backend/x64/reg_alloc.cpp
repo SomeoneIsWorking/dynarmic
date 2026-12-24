@@ -504,13 +504,17 @@ void RegAlloc::ReleaseStackSpace(size_t stack_space) {
 }
 
 void RegAlloc::EndOfAllocScope() {
-    for (auto& iter : hostloc_info) {
-        iter.ReleaseAll();
+    for (size_t i = 0; i < used_locations; i++) {
+        if (touched[i]) {
+            hostloc_info[i].ReleaseAll();
+        }
     }
+    touched.reset();
 }
 
 void RegAlloc::AssertNoMoreUses() {
-    ASSERT(std::all_of(hostloc_info.begin(), hostloc_info.end(), [](const auto& i) { return i.IsEmpty(); }));
+    ASSERT(std::all_of(hostloc_info.begin(), hostloc_info.begin() + used_locations, [](const auto& i) { return i.IsEmpty(); }));
+    used_locations = 0;
 }
 
 void RegAlloc::EmitVerboseDebuggingOutput() {
@@ -520,27 +524,26 @@ void RegAlloc::EmitVerboseDebuggingOutput() {
 }
 
 HostLoc RegAlloc::SelectARegister(const std::vector<HostLoc>& desired_locations) const {
-    std::vector<HostLoc> candidates = desired_locations;
-
-    // Find all locations that have not been allocated..
-    const auto allocated_locs = std::partition(candidates.begin(), candidates.end(), [this](auto loc) {
-        return !this->LocInfo(loc).IsLocked();
-    });
-    candidates.erase(allocated_locs, candidates.end());
-    ASSERT_MSG(!candidates.empty(), "All candidate registers have already been allocated");
-
-    // Selects the best location out of the available locations.
     // TODO: Actually do LRU or something. Currently we just try to pick something without a value if possible.
-
-    std::partition(candidates.begin(), candidates.end(), [this](auto loc) {
-        return this->LocInfo(loc).IsEmpty();
-    });
-
-    return candidates.front();
+    std::optional<HostLoc> occupied;
+    for (const HostLoc loc : desired_locations) {
+        const HostLocInfo& info = LocInfo(loc);
+        if (info.IsLocked()) {
+            continue;
+        }
+        if (info.IsEmpty()) {
+            return loc;
+        }
+        if (!occupied) {
+            occupied = loc;
+        }
+    }
+    ASSERT_MSG(occupied, "All candidate registers have already been allocated");
+    return *occupied;
 }
 
 std::optional<HostLoc> RegAlloc::ValueLocation(const IR::Inst* value) const {
-    for (size_t i = 0; i < hostloc_info.size(); i++) {
+    for (size_t i = 0; i < used_locations; i++) {
         if (hostloc_info[i].ContainsValue(value)) {
             return static_cast<HostLoc>(i);
         }
@@ -550,12 +553,12 @@ std::optional<HostLoc> RegAlloc::ValueLocation(const IR::Inst* value) const {
 }
 
 void RegAlloc::DefineValueImpl(IR::Inst* def_inst, HostLoc host_loc) {
-    ASSERT_MSG(!ValueLocation(def_inst), "def_inst has already been defined");
+    DEBUG_ASSERT(!ValueLocation(def_inst));
     LocInfo(host_loc).AddValue(def_inst);
 }
 
 void RegAlloc::DefineValueImpl(IR::Inst* def_inst, const IR::Value& use_inst) {
-    ASSERT_MSG(!ValueLocation(def_inst), "def_inst has already been defined");
+    DEBUG_ASSERT(!ValueLocation(def_inst));
 
     if (use_inst.IsImmediate()) {
         const HostLoc location = ScratchImpl(gpr_order);
@@ -667,6 +670,8 @@ HostLoc RegAlloc::FindFreeSpill() const {
 
 HostLocInfo& RegAlloc::LocInfo(HostLoc loc) {
     ASSERT(loc != HostLoc::RSP && loc != HostLoc::R15);
+    touched.set(static_cast<size_t>(loc));
+    used_locations = std::max(used_locations, static_cast<size_t>(loc) + 1);
     return hostloc_info[static_cast<size_t>(loc)];
 }
 

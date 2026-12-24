@@ -6,10 +6,12 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 
 #include "dynarmic/interface/optimization_flags.h"
 
@@ -117,6 +119,10 @@ struct UserCallbacks {
 
     /// The interpreter must execute exactly num_instructions starting from PC.
     virtual void InterpreterFallback(VAddr pc, size_t num_instructions) = 0;
+
+    /// A block was translated. `successors` are the locations its code names as those that can come next.
+    /// `location` can be given to Translations::Translate. Called on the thread that did it, with a lock held.
+    virtual void BlockTranslated(std::uint64_t /*location*/, std::chrono::nanoseconds /*spent*/) {}
 
     // This callback is called whenever a SVC instruction is executed.
     virtual void CallSVC(std::uint32_t swi) = 0;

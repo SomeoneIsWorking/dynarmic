@@ -25,6 +25,8 @@ namespace {
 std::mutex mutex;
 std::FILE* file = nullptr;
 
+const bool is_enabled = std::getenv("PERF_BUILDID_DIR") != nullptr;
+
 void OpenFile() {
     const char* perf_dir = std::getenv("PERF_BUILDID_DIR");
     if (!perf_dir) {
@@ -44,9 +46,13 @@ void OpenFile() {
 }
 }  // anonymous namespace
 
+bool PerfMapIsEnabled() {
+    return is_enabled;
+}
+
 namespace detail {
 void PerfMapRegister(const void* start, const void* end, std::string_view friendly_name) {
-    if (start == end) {
+    if (!is_enabled || start == end) {
         // Nothing to register
         return;
     }
@@ -82,6 +88,10 @@ void PerfMapClear() {
 #else
 
 namespace Dynarmic::Backend::X64 {
+
+bool PerfMapIsEnabled() {
+    return false;
+}
 
 namespace detail {
 void PerfMapRegister(const void*, const void*, std::string_view) {}

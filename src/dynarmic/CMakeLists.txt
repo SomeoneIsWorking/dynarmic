@@ -278,6 +278,8 @@ if ("x86_64" IN_LIST ARCHITECTURE)
         backend/x64/abi.h
         backend/x64/block_of_code.cpp
         backend/x64/block_of_code.h
+        backend/x64/block_registry.cpp
+        backend/x64/block_registry.h
         backend/x64/callback.cpp
         backend/x64/callback.h
         backend/x64/constant_pool.cpp
@@ -301,6 +303,8 @@ if ("x86_64" IN_LIST ARCHITECTURE)
         backend/x64/emit_x64_vector_saturation.cpp
         backend/x64/exclusive_monitor.cpp
         backend/x64/exclusive_monitor_friend.h
+        backend/x64/fallback_table.h
+        backend/x64/fastmem_patch.h
         backend/x64/host_feature.h
         backend/x64/hostloc.cpp
         backend/x64/hostloc.h

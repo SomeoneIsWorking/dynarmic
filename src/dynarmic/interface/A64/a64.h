@@ -18,9 +18,43 @@
 namespace Dynarmic {
 namespace A64 {
 
+/**
+ * Translated code that several processors run, each with a Jit of its own.
+ * Not for builds with DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT, where code being written cannot run.
+ * Only the x64 backend has it.
+ */
+class Translations final {
+public:
+    /**
+     * Every Jit that uses it needs the same configuration, apart from callbacks, processor_id, tpidr_el0 and
+     * tpidrro_el0, and callbacks of the same class. The callbacks given here are asked for code only.
+     */
+    explicit Translations(UserConfig conf);
+    ~Translations();
+
+    /**
+     * Translates the block at a location (IR::LocationDescriptor's value) without running it. From any thread.
+     * False when it was translated before.
+     */
+    bool Translate(std::uint64_t location);
+
+    /// Forgets the code of a range of addresses, for all processors. From any thread.
+    void InvalidateCacheRange(std::uint64_t start_address, std::size_t length);
+
+    /// Bytes of host code so far.
+    std::size_t CodeSize() const;
+
+private:
+    friend class Jit;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
 class Jit final {
 public:
+    /// With translations of its own.
     explicit Jit(UserConfig conf);
+    Jit(UserConfig conf, std::shared_ptr<Translations> translations);
     ~Jit();
 
     /**
@@ -129,6 +163,7 @@ public:
     std::vector<std::string> Disassemble() const;
 
 private:
+    friend class Translations;
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
