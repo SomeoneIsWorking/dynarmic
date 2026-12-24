@@ -1,3 +1,6 @@
+// winnt.h has a macro of this name.
+#undef RotateRight64
+
 // clang-format off
 
 //     opcode name,                                         return type,    arg1 type,      arg2 type,      arg3 type,      arg4 type,      ...
