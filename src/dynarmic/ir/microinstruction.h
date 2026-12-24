@@ -7,15 +7,14 @@
 
 #include <array>
 
+#include <mcl/assert.hpp>
 #include <mcl/container/intrusive_list.hpp>
 #include <mcl/stdint.hpp>
 
+#include "dynarmic/ir/opcodes.h"
 #include "dynarmic/ir/value.h"
 
 namespace Dynarmic::IR {
-
-enum class Opcode;
-enum class Type;
 
 constexpr size_t max_arg_count = 4;
 
@@ -158,5 +157,116 @@ private:
     // Linked list of pseudooperations associated with this instruction.
     Inst* next_pseudoop = nullptr;
 };
+
+inline Value::Value(Inst* value)
+        : type(Type::Opaque) {
+    inner.inst = value;
+}
+
+inline Value::Value(A32::Reg value)
+        : type(Type::A32Reg) {
+    inner.imm_a32regref = value;
+}
+
+inline Value::Value(A32::ExtReg value)
+        : type(Type::A32ExtReg) {
+    inner.imm_a32extregref = value;
+}
+
+inline Value::Value(A64::Reg value)
+        : type(Type::A64Reg) {
+    inner.imm_a64regref = value;
+}
+
+inline Value::Value(A64::Vec value)
+        : type(Type::A64Vec) {
+    inner.imm_a64vecref = value;
+}
+
+inline Value::Value(bool value)
+        : type(Type::U1) {
+    inner.imm_u1 = value;
+}
+
+inline Value::Value(u8 value)
+        : type(Type::U8) {
+    inner.imm_u8 = value;
+}
+
+inline Value::Value(u16 value)
+        : type(Type::U16) {
+    inner.imm_u16 = value;
+}
+
+inline Value::Value(u32 value)
+        : type(Type::U32) {
+    inner.imm_u32 = value;
+}
+
+inline Value::Value(u64 value)
+        : type(Type::U64) {
+    inner.imm_u64 = value;
+}
+
+inline Value::Value(CoprocessorInfo value)
+        : type(Type::CoprocInfo) {
+    inner.imm_coproc = value;
+}
+
+inline Value::Value(Cond value)
+        : type(Type::Cond) {
+    inner.imm_cond = value;
+}
+
+inline Value::Value(AccType value)
+        : type(Type::AccType) {
+    inner.imm_acctype = value;
+}
+
+inline bool Value::IsIdentity() const {
+    if (type == Type::Opaque)
+        return inner.inst->GetOpcode() == Opcode::Identity;
+    return false;
+}
+
+inline bool Value::IsEmpty() const {
+    return type == Type::Void;
+}
+
+inline size_t Inst::NumArgs() const {
+    return GetNumArgsOf(op);
+}
+
+inline Value Inst::GetArg(size_t index) const {
+    ASSERT_MSG(index < GetNumArgsOf(op), "Inst::GetArg: index {} >= number of arguments of {} ({})", index, op, GetNumArgsOf(op));
+    ASSERT_MSG(!args[index].IsEmpty() || GetArgTypeOf(op, index) == IR::Type::Opaque, "Inst::GetArg: index {} is empty", index, args[index].GetType());
+
+    return args[index];
+}
+
+inline bool Value::IsImmediate() const {
+    if (IsIdentity())
+        return inner.inst->GetArg(0).IsImmediate();
+    return type != Type::Opaque;
+}
+
+inline Type Value::GetType() const {
+    if (IsIdentity())
+        return inner.inst->GetArg(0).GetType();
+    if (type == Type::Opaque)
+        return inner.inst->GetType();
+    return type;
+}
+
+inline Inst* Value::GetInst() const {
+    ASSERT(type == Type::Opaque);
+    return inner.inst;
+}
+
+inline Type Inst::GetType() const {
+    if (op == Opcode::Identity)
+        return args[0].GetType();
+    return GetTypeOf(op);
+}
 
 }  // namespace Dynarmic::IR

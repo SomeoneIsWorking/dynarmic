@@ -185,3 +185,6 @@ using NZCV = TypedValue<Type::NZCVFlags>;
 using Table = TypedValue<Type::Table>;
 
 }  // namespace Dynarmic::IR
+
+// Has the inline functions of Value, which look into instructions.
+#include "dynarmic/ir/microinstruction.h"
