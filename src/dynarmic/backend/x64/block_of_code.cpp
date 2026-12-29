@@ -30,6 +30,7 @@
 #include "dynarmic/backend/x64/hostloc.h"
 #include "dynarmic/backend/x64/perf_map.h"
 #include "dynarmic/backend/x64/stack_layout.h"
+#include "dynarmic/common/large_pages.h"
 
 namespace Dynarmic::Backend::X64 {
 
@@ -97,6 +98,7 @@ public:
         if (p == MAP_FAILED) {
             throw Xbyak::Error(Xbyak::ERR_CANT_ALLOC);
         }
+        AskForLargePages(p, size);
         std::memcpy(p, &size, sizeof(size_t));
         return static_cast<uint8_t*>(p) + DYNARMIC_PAGE_SIZE;
     }

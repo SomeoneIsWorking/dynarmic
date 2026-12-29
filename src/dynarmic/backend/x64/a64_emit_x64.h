@@ -22,6 +22,7 @@
 #include "dynarmic/backend/x64/emit_x64.h"
 #include "dynarmic/backend/x64/fallback_table.h"
 #include "dynarmic/backend/x64/fastmem_patch.h"
+#include "dynarmic/common/large_pages.h"
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/interface/A64/config.h"
@@ -30,7 +31,7 @@
 namespace Dynarmic::Backend::X64 {
 
 /// A processor's own table of the blocks that jumps to computed addresses reached last.
-struct FastDispatchTable {
+struct alignas(0x200000) FastDispatchTable {
     struct Entry {
         u64 location_descriptor = 0xFFFF'FFFF'FFFF'FFFFull;
         const void* code_ptr = nullptr;
@@ -40,6 +41,11 @@ struct FastDispatchTable {
     static constexpr size_t size = 0x100000;
 
     std::array<Entry, size> entries;
+
+    FastDispatchTable() noexcept {
+        AskForLargePages(this, sizeof(*this));
+        entries.fill({});
+    }
 };
 
 struct A64EmitContext final : public EmitContext {

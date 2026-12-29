@@ -376,6 +376,25 @@ void FoldZeroExtendXToLong(IR::Inst& inst) {
     const u64 value = inst.GetArg(0).GetImmediateAsU64();
     inst.ReplaceUsesWith(IR::Value{value});
 }
+/// The lowest element of a vector that was made from one number is that number.
+void FoldGetLowestElement(IR::Inst& inst) {
+    const auto made_by = [](const IR::Value& value, Op opcode) {
+        return !value.IsImmediate() && value.GetInstRecursive()->GetOpcode() == opcode ? value.GetInstRecursive() : nullptr;
+    };
+    if (inst.GetArg(1).GetU8() != 0) {
+        return;
+    }
+    const IR::Inst* const quad = made_by(inst.GetArg(0), Op::ZeroExtendLongToQuad);
+    if (quad == nullptr) {
+        return;
+    }
+    if (inst.GetOpcode() == Op::VectorGetElement64) {
+        inst.ReplaceUsesWith(quad->GetArg(0));
+    } else if (const IR::Inst* const wide = made_by(quad->GetArg(0), Op::ZeroExtendWordToLong)) {
+        inst.ReplaceUsesWith(wide->GetArg(0));
+    }
+}
+
 }  // Anonymous namespace
 
 void ConstantPropagation(IR::Block& block) {
@@ -546,6 +565,10 @@ void ConstantPropagation(IR::Block& block) {
         case Op::ByteReverseHalf:
         case Op::ByteReverseDual:
             FoldByteReverse(inst, opcode);
+            break;
+        case Op::VectorGetElement32:
+        case Op::VectorGetElement64:
+            FoldGetLowestElement(inst);
             break;
         default:
             break;
