@@ -513,7 +513,13 @@ void RegAlloc::EndOfAllocScope() {
             hostloc_info[i].ReleaseAll();
         }
     }
+    released_early |= touched;
     touched.reset();
+}
+
+void RegAlloc::EndOfInstruction() {
+    EndOfAllocScope();
+    released_early.reset();
 }
 
 void RegAlloc::KeepFlags(bool keep) {
@@ -696,7 +702,7 @@ std::optional<HostLoc> RegAlloc::FindFreeRegister(HostLoc kind) const {
     for (size_t i = order.size(); i-- > 0;) {
         const HostLoc loc = order[i];
         const bool is_kept = !in_host_call || std::find(ABI_ALL_CALLER_SAVE.begin(), ABI_ALL_CALLER_SAVE.end(), loc) == ABI_ALL_CALLER_SAVE.end();
-        if (is_kept && LocInfo(loc).IsEmpty()) {
+        if (is_kept && LocInfo(loc).IsEmpty() && !released_early[static_cast<size_t>(loc)]) {
             return loc;
         }
     }

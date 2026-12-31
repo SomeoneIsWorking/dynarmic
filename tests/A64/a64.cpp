@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <oaknut/oaknut.hpp>
 
+#include "../rand_int.h"
 #include "./testenv.h"
 #include "dynarmic/common/fp/fpsr.h"
 #include "dynarmic/interface/exclusive_monitor.h"
@@ -2153,4 +2154,55 @@ TEST_CASE("A64: SQABS", "[a64]") {
     CHECK(FP::FPSR{(uint32_t)jit.GetRegister(12)}.QC() == 0);
     CHECK(jit.GetVector(13) == Vector{0x763E4B7043BC0AC5, 0x5FDD5D671D399E2});
     CHECK(FP::FPSR{(uint32_t)jit.GetRegister(13)}.QC() == 0);
+}
+
+TEST_CASE("A64: Random programs do the same as a block and one by one", "[a64]") {
+    // Some of these call a function in the middle of the block.
+    constexpr std::array<u32, 13> operations{
+        0x4E20D400,  // FADD Vd.4S, Vn.4S, Vm.4S
+        0x6E20DC00,  // FMUL Vd.4S, Vn.4S, Vm.4S
+        0x4E20CC00,  // FMLA Vd.4S, Vn.4S, Vm.4S
+        0x6E201C00,  // EOR Vd.16B, Vn.16B, Vm.16B
+        0x4EA08400,  // ADD Vd.4S, Vn.4S, Vm.4S
+        0x5EE08400,  // ADD Dd, Dn, Dm
+        0x4E205400,  // SRSHL Vd.16B, Vn.16B, Vm.16B
+        0x4EA1D800,  // FRECPE Vd.4S, Vn.4S
+        0x6EA1D800,  // FRSQRTE Vd.4S, Vn.4S
+        0x4E20FC00,  // FRECPS Vd.4S, Vn.4S, Vm.4S
+        0x8B000000,  // ADD Xd, Xn, Xm
+        0xCA000000,  // EOR Xd, Xn, Xm
+        0x9B007C00,  // MUL Xd, Xn, Xm
+    };
+    constexpr std::array<u32, 13> has_second_operand{1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1};
+
+    for (int program = 0; program < 2000; ++program) {
+        A64TestEnv env;
+        const int length = RandInt(2, 60);
+        for (int i = 0; i < length; ++i) {
+            const size_t operation = RandInt<size_t>(0, operations.size() - 1);
+            env.code_mem.push_back(operations[operation] | RandInt<u32>(0, 30) | RandInt<u32>(0, 30) << 5 | has_second_operand[operation] * RandInt<u32>(0, 30) << 16);
+        }
+
+        A64::Jit as_a_block{A64::UserConfig{&env}};
+        A64::Jit one_by_one{A64::UserConfig{&env}};
+        for (size_t i = 0; i < 31; ++i) {
+            const Vector vector{RandInt<u64>(0, ~u64(0)), RandInt<u64>(0, ~u64(0))};
+            const u64 value = RandInt<u64>(0, ~u64(0));
+            for (A64::Jit* jit : {&as_a_block, &one_by_one}) {
+                jit->SetVector(i, vector);
+                jit->SetRegister(i, value);
+            }
+        }
+
+        env.ticks_left = env.code_mem.size();
+        as_a_block.Run();
+        for (size_t i = 0; i < env.code_mem.size(); ++i) {
+            env.ticks_left = 1;
+            one_by_one.Step();
+        }
+
+        CAPTURE(program, env.code_mem);
+        REQUIRE(as_a_block.GetVectors() == one_by_one.GetVectors());
+        REQUIRE(as_a_block.GetRegisters() == one_by_one.GetRegisters());
+    }
 }

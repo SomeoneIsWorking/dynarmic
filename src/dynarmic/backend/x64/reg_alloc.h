@@ -146,7 +146,9 @@ public:
     void AllocStackSpace(size_t stack_space);
     void ReleaseStackSpace(size_t stack_space);
 
+    /// Within an instruction too, before a call: its emitter goes on to read and write the registers it was given.
     void EndOfAllocScope();
+    void EndOfInstruction();
 
     /// While set, what the allocator emits leaves the processor's flags alone.
     void KeepFlags(bool keep);
@@ -188,6 +190,8 @@ private:
     size_t used_locations = 0;
     /// Changed since the last end of an allocation scope.
     std::bitset<NonSpillHostLocCount + SpillCount> touched;
+    /// Released within the instruction, whose emitter may still use them.
+    std::bitset<NonSpillHostLocCount + SpillCount> released_early;
     HostLocInfo& LocInfo(HostLoc loc);
     const HostLocInfo& LocInfo(HostLoc loc) const;
 

@@ -159,7 +159,7 @@ A64EmitX64::EmittedBlock A64EmitX64::Emit(IR::Block& block, bool flags_end_with_
             break;
         }
 
-        ctx.reg_alloc.EndOfAllocScope();
+        ctx.reg_alloc.EndOfInstruction();
         if (inst->GetOpcode() == IR::Opcode::And32 || inst->GetOpcode() == IR::Opcode::And64) {
             ctx.flags.SetToResultOf(inst);
         } else if (inst->WritesToCPSR()) {
