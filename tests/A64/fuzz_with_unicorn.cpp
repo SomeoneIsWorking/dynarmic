@@ -517,3 +517,142 @@ TEST_CASE("A64: Large random block", "[a64]") {
         RunTestInstance(jit, uni, jit_env, uni_env, regs, vecs, start_address, instructions, pstate, fpcr);
     }
 }
+
+namespace {
+
+/// Ends the run at a supervisor call, as a user without cycle counting does.
+class UncountedTestEnv final : public A64TestEnv {
+public:
+    void CallSVC(u32) override { jit->HaltExecution(); }
+
+    A64::Jit* jit = nullptr;
+};
+
+u32 RandomCompare() {
+    static constexpr std::array<u32, 7> of_registers{
+        0x2B000000,  // ADDS
+        0x6B000000,  // SUBS
+        0x6A000000,  // ANDS
+        0x3A000000,  // ADCS
+        0x7A000000,  // SBCS
+        0x31000000,  // ADDS (immediate)
+        0x71000000,  // SUBS (immediate)
+    };
+    const u32 rd = RandInt<u32>(0, 1) == 0 ? 31 : RandInt<u32>(0, 7);
+    const u32 operand = RandInt<u32>(0, 7) << 16;  // Of an immediate, some of its bits.
+    return of_registers[RandInt<size_t>(0, of_registers.size() - 1)] | RandInt<u32>(0, 1) << 31 | operand | RandInt<u32>(0, 7) << 5 | rd;
+}
+
+u32 RandomConditional() {
+    static constexpr std::array<u32, 6> all{
+        0x1A800000,  // CSEL
+        0x1A800400,  // CSINC
+        0x5A800000,  // CSINV
+        0x5A800400,  // CSNEG
+        0x7A400000,  // CCMP
+        0x3A400000,  // CCMN
+    };
+    return all[RandInt<size_t>(0, all.size() - 1)] | RandInt<u32>(0, 1) << 31 | RandInt<u32>(0, 7) << 16 | RandInt<u32>(0, 15) << 12 | RandInt<u32>(0, 7) << 5 | RandInt<u32>(0, 7);
+}
+
+/// A jump over up to `furthest` instructions.
+u32 RandomForwardJump(size_t furthest) {
+    const u32 distance = RandInt<u32>(1, static_cast<u32>(std::min<size_t>(furthest, 12)));
+    switch (RandInt<u32>(0, 5)) {
+    case 0:
+        return 0x14000000 | distance;  // B
+    case 1:
+        return 0x34000000 | RandInt<u32>(0, 1) << 31 | RandInt<u32>(0, 1) << 24 | distance << 5 | RandInt<u32>(0, 7);  // CBZ, CBNZ
+    case 2:
+        return 0x36000000 | RandInt<u32>(0, 1) << 24 | RandInt<u32>(0, 31) << 19 | distance << 5 | RandInt<u32>(0, 7);  // TBZ, TBNZ
+    default:
+        return 0x54000000 | distance << 5 | RandInt<u32>(0, 15);  // B.cond
+    }
+}
+
+}  // namespace
+
+TEST_CASE("A64: Random forward jumps without cycle counting", "[a64]") {
+    UncountedTestEnv jit_env;
+    A64TestEnv uni_env;
+    A64::UserConfig conf = GetUserConfig(jit_env);
+    conf.enable_cycle_counting = false;
+    A64::Jit jit{conf};
+    jit_env.jit = &jit;
+    A64Unicorn uni{uni_env};
+
+    constexpr size_t instruction_count = 60;
+    for (size_t iteration = 0; iteration < 20000; ++iteration) {
+        A64Unicorn::RegisterArray regs;
+        A64Unicorn::VectorArray vecs;
+        std::generate(regs.begin(), regs.end(), [] { return RandInt<u64>(0, ~u64(0)); });
+        std::generate(vecs.begin(), vecs.end(), RandomVector);
+        // Some are equal, some are near zero, so that each condition is met at times.
+        for (size_t i = 0; i < 4; ++i) {
+            regs[RandInt<size_t>(0, 7)] = RandInt<u32>(0, 1) == 0 ? regs[RandInt<size_t>(0, 7)] : RandInt<u64>(0, 2) - 1;
+        }
+
+        std::vector<u32> instructions;
+        while (instructions.size() < instruction_count) {
+            const u32 kind = RandInt<u32>(0, 99);
+            if (kind < 35) {
+                instructions.push_back(GenRandomInst(instructions.size() * 4, false));
+            } else if (kind < 60) {
+                instructions.push_back(RandomCompare());
+            } else if (kind < 80) {
+                instructions.push_back(RandomConditional());
+            } else {
+                instructions.push_back(RandomForwardJump(instruction_count - instructions.size()));
+            }
+        }
+
+        const u64 start = RandInt<u64>(0, 0x10'0000'0000) * 4;
+        const u64 sp = RandInt<u64>(0x30'0000'0000, 0x40'0000'0000) * 4;
+        const u32 pstate = RandInt<u32>(0, 0xF) << 28;
+        const u32 fpcr = RandomFpcr();
+
+        const auto prepare = [&](A64TestEnv& env, auto& processor, u32 last) {
+            env.code_mem = instructions;
+            env.code_mem.push_back(last);
+            env.code_mem_start_address = start;
+            env.code_mem_modified_by_guest = false;
+            env.modified_memory.clear();
+            env.interrupts.clear();
+            env.ticks_left = instruction_count + 1;
+            processor.SetRegisters(regs);
+            processor.SetVectors(vecs);
+            processor.SetPC(start);
+            processor.SetSP(sp);
+            processor.SetFpcr(fpcr);
+            processor.SetFpsr(0);
+            processor.SetPstate(pstate);
+        };
+        prepare(jit_env, jit, 0xD4000001);  // SVC 0
+        prepare(uni_env, uni, 0x14000000);  // B .
+        jit.ClearCache();
+        uni.ClearPageCache();
+        jit.Run();
+        uni.Run();
+        if (uni_env.code_mem_modified_by_guest || jit_env.code_mem_modified_by_guest) {
+            continue;
+        }
+
+        SCOPE_FAIL {
+            for (const u32 instruction : instructions) {
+                fmt::print("{:08x} {}\n", instruction, Common::DisassembleAArch64(instruction));
+            }
+            for (size_t i = 0; i < regs.size(); ++i) {
+                fmt::print("x{:<2}: {:016x} -> {:016x}, not {:016x}\n", i, regs[i], uni.GetRegisters()[i], jit.GetRegisters()[i]);
+            }
+            fmt::print("pstate {:08x}, fpcr {:08x}\n", pstate, fpcr);
+        };
+        REQUIRE(uni_env.interrupts.empty());
+        REQUIRE(uni.GetPC() == start + instruction_count * 4);
+        REQUIRE(jit.GetPC() == uni.GetPC() + 4);
+        REQUIRE(uni.GetRegisters() == jit.GetRegisters());
+        REQUIRE(uni.GetVectors() == jit.GetVectors());
+        REQUIRE(uni.GetSP() == jit.GetSP());
+        REQUIRE((uni.GetPstate() & 0xF0000000) == (jit.GetPstate() & 0xF0000000));
+        REQUIRE(uni_env.modified_memory == jit_env.modified_memory);
+    }
+}

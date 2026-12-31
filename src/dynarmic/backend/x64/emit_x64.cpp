@@ -40,6 +40,17 @@ void EmitContext::EraseInstruction(IR::Inst* inst) {
     inst->ClearArgs();
 }
 
+void LoadFlagsForCond(BlockOfCode& code, HostFlags& flags, IR::Cond cond) {
+    if (!flags.HoldGuest()) {
+        code.mov(eax, dword[r15 + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
+        code.LoadRequiredFlagsForCondFromRax(cond);
+        flags.Forget();
+    } else if (cond == IR::Cond::HI || cond == IR::Cond::LS) {
+        code.cmc();
+        flags.Forget();
+    }
+}
+
 EmitX64::EmitX64(BlockOfCode& code)
         : code(code), registry(std::make_shared<BlockRegistry>(code.getCode(), code.GetReturnFromRunCodeAddress())) {
     exception_handler.Register(code);
@@ -215,6 +226,7 @@ void EmitX64::EmitGetNZCVFromOp(EmitContext& ctx, IR::Inst* inst) {
     code.lahf();
     code.mov(al, 0);
     ctx.reg_alloc.DefineValue(inst, nzcv);
+    ctx.flags.SetTo(inst);
 }
 
 void EmitX64::EmitGetCFlagFromNZCV(EmitContext& ctx, IR::Inst* inst) {
@@ -273,9 +285,8 @@ void EmitX64::EmitAddCycles(size_t cycles) {
 Xbyak::Label EmitX64::EmitCond(IR::Cond cond) {
     Xbyak::Label pass;
 
-    code.mov(eax, dword[r15 + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
-
-    code.LoadRequiredFlagsForCondFromRax(cond);
+    LoadFlagsForCond(code, terminal_flags, cond);
+    terminal_flags.Forget();
 
     switch (cond) {
     case IR::Cond::EQ:

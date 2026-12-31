@@ -450,6 +450,8 @@ void RegAlloc::HostCall(IR::Inst* result_def,
         return ret;
     }();
 
+    in_host_call = true;
+
     ScratchGpr(ABI_RETURN);
     if (result_def) {
         DefineValueImpl(result_def, ABI_RETURN);
@@ -487,6 +489,8 @@ void RegAlloc::HostCall(IR::Inst* result_def,
     for (HostLoc caller_saved : other_caller_save) {
         ScratchImpl({caller_saved});
     }
+
+    in_host_call = false;
 }
 
 void RegAlloc::AllocStackSpace(size_t stack_space) {
@@ -510,6 +514,35 @@ void RegAlloc::EndOfAllocScope() {
         }
     }
     touched.reset();
+}
+
+void RegAlloc::KeepFlags(bool keep) {
+    keep_flags = keep;
+}
+
+bool RegAlloc::IsZeroExtendedInGpr(const Argument& arg) const {
+    if (!arg.IsInGpr()) {
+        return false;
+    }
+    // Their emitters end with a write to a 32-bit register, which clears the rest of it.
+    switch (arg.value.GetInst()->GetOpcode()) {
+    case IR::Opcode::A64GetW:
+    case IR::Opcode::A64ReadMemory8:
+    case IR::Opcode::A64ReadMemory16:
+    case IR::Opcode::A64ReadMemory32:
+    case IR::Opcode::LeastSignificantWord:
+    case IR::Opcode::ZeroExtendByteToWord:
+    case IR::Opcode::ZeroExtendHalfToWord:
+    case IR::Opcode::ConditionalSelect32:
+    case IR::Opcode::Add32:
+    case IR::Opcode::Sub32:
+    case IR::Opcode::And32:
+    case IR::Opcode::Or32:
+    case IR::Opcode::Not32:
+        return true;
+    default:
+        return false;
+    }
 }
 
 void RegAlloc::AssertNoMoreUses() {
@@ -578,7 +611,7 @@ HostLoc RegAlloc::LoadImmediate(IR::Value imm, HostLoc host_loc) {
     if (HostLocIsGPR(host_loc)) {
         const Xbyak::Reg64 reg = HostLocToReg64(host_loc);
         const u64 imm_value = imm.GetImmediateAsU64();
-        if (imm_value == 0) {
+        if (imm_value == 0 && !keep_flags) {
             code.xor_(reg.cvt32(), reg.cvt32());
         } else {
             code.mov(reg, imm_value);
@@ -653,8 +686,21 @@ void RegAlloc::SpillRegister(HostLoc loc) {
     ASSERT_MSG(!LocInfo(loc).IsEmpty(), "There is no need to spill unoccupied registers");
     ASSERT_MSG(!LocInfo(loc).IsLocked(), "Registers that have been allocated must not be spilt");
 
-    const HostLoc new_loc = FindFreeSpill();
-    Move(new_loc, loc);
+    const std::optional<HostLoc> free_register = FindFreeRegister(loc);
+    Move(free_register ? *free_register : FindFreeSpill(), loc);
+}
+
+std::optional<HostLoc> RegAlloc::FindFreeRegister(HostLoc kind) const {
+    const std::vector<HostLoc>& order = HostLocIsGPR(kind) ? gpr_order : xmm_order;
+    // From the back: instructions ask for particular ones of the first.
+    for (size_t i = order.size(); i-- > 0;) {
+        const HostLoc loc = order[i];
+        const bool is_kept = !in_host_call || std::find(ABI_ALL_CALLER_SAVE.begin(), ABI_ALL_CALLER_SAVE.end(), loc) == ABI_ALL_CALLER_SAVE.end();
+        if (is_kept && LocInfo(loc).IsEmpty()) {
+            return loc;
+        }
+    }
+    return std::nullopt;
 }
 
 HostLoc RegAlloc::FindFreeSpill() const {

@@ -107,12 +107,13 @@ public:
 
     A64EmittedBlocks& Blocks() const { return *blocks; }
     const BlockRegistry& Registry() const { return *registry; }
-    /// Of the block emitted last.
 
 protected:
     /// What all processors that run the code have in common; the rest is in A64JitState.
     const A64::UserConfig& conf;
     RegAlloc reg_alloc;
+    /// Where the guest's code goes on after the block being emitted.
+    u64 end_pc = 0;
     std::shared_ptr<A64EmittedBlocks> blocks;
 
     template<auto callback>

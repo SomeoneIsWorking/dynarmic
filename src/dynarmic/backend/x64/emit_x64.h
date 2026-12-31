@@ -50,6 +50,43 @@ using VectorArray = std::array<T, A64FullVectorWidth::value / mcl::bitsizeof<T>>
 template<typename T>
 using HalfVectorArray = std::array<T, A64FullVectorWidth::value / mcl::bitsizeof<T> / 2>;
 
+/// What the processor's flags hold between two instructions of a block: the guest's flags, as `lahf` and `seto` would
+/// take them, if the last thing that changed them was the instruction the guest's were set from.
+class HostFlags {
+public:
+    /// The flags are those of `nzcv` now.
+    void SetTo(const IR::Inst* nzcv) {
+        value = nzcv;
+        is_guest = false;
+    }
+
+    /// The guest's flags were set from `nzcv`.
+    void GuestSetTo(const IR::Inst* nzcv) {
+        is_guest = value != nullptr && value == nzcv;
+    }
+
+    /// Something changed them.
+    void Forget() {
+        value = nullptr;
+        is_guest = false;
+    }
+
+    bool HoldAny() const {
+        return value != nullptr;
+    }
+
+    bool HoldGuest() const {
+        return is_guest;
+    }
+
+private:
+    const IR::Inst* value = nullptr;
+    bool is_guest = false;
+};
+
+/// Has the processor's flags answer `cond`. Changes rax, unless they hold the guest's flags already.
+void LoadFlagsForCond(BlockOfCode& code, HostFlags& flags, IR::Cond cond);
+
 struct EmitContext {
     EmitContext(RegAlloc& reg_alloc, IR::Block& block);
     virtual ~EmitContext();
@@ -62,6 +99,7 @@ struct EmitContext {
 
     RegAlloc& reg_alloc;
     IR::Block& block;
+    HostFlags flags;
 
     std::vector<std::function<void()>> deferred_emits;
 };
@@ -137,6 +175,8 @@ protected:
     ExceptionHandler exception_handler;
     bool supports_fastmem;
     std::shared_ptr<BlockRegistry> registry;
+    /// What the processor's flags hold where the block's terminal begins.
+    HostFlags terminal_flags;
     /// Links of the block being emitted.
     std::vector<BlockRegistry::Link> new_links;
 };

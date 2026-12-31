@@ -148,6 +148,12 @@ public:
 
     void EndOfAllocScope();
 
+    /// While set, what the allocator emits leaves the processor's flags alone.
+    void KeepFlags(bool keep);
+
+    /// Whether the value is in a register whose upper bits are known to be zero.
+    bool IsZeroExtendedInGpr(const Argument& arg) const;
+
     void AssertNoMoreUses();
 
     void EmitVerboseDebuggingOutput();
@@ -174,6 +180,7 @@ private:
     void MoveOutOfTheWay(HostLoc reg);
 
     void SpillRegister(HostLoc loc);
+    std::optional<HostLoc> FindFreeRegister(HostLoc kind) const;
     HostLoc FindFreeSpill() const;
 
     std::vector<HostLocInfo> hostloc_info;
@@ -186,6 +193,9 @@ private:
 
     BlockOfCode& code;
     size_t reserved_stack_space = 0;
+    bool keep_flags = false;
+    /// Registers that a called function changes hold no value.
+    bool in_host_call = false;
     void EmitMove(size_t bit_width, HostLoc to, HostLoc from);
     void EmitExchange(HostLoc a, HostLoc b);
 

@@ -101,6 +101,33 @@ void A64EmitX64::EmitLoadMonitorValuePointer(Xbyak::Reg64 reg) {
     code.mov(reg, qword[r15 + offsetof(A64JitState, monitor_value)]);
 }
 
+/// Whether what is emitted for it, apart from a compare that defines them, leaves the processor's flags alone.
+static bool LeavesFlags(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::Void:
+    case IR::Opcode::Identity:
+    case IR::Opcode::GetCarryFromOp:
+    case IR::Opcode::GetOverflowFromOp:
+    case IR::Opcode::GetNZCVFromOp:
+    case IR::Opcode::A64SetNZCV:
+    case IR::Opcode::A64GetW:
+    case IR::Opcode::A64GetX:
+    case IR::Opcode::A64GetSP:
+    case IR::Opcode::A64SetW:
+    case IR::Opcode::A64SetX:
+    case IR::Opcode::A64SetSP:
+    case IR::Opcode::LeastSignificantWord:
+    case IR::Opcode::ZeroExtendByteToWord:
+    case IR::Opcode::ZeroExtendHalfToWord:
+    case IR::Opcode::ZeroExtendWordToLong:
+    case IR::Opcode::ConditionalSelect32:
+    case IR::Opcode::ConditionalSelect64:
+        return true;
+    default:
+        return false;
+    }
+}
+
 A64EmitX64::EmittedBlock A64EmitX64::Emit(IR::Block& block) {
     if (conf.very_verbose_debugging_output) {
         std::puts(IR::DumpBlock(block).c_str());
@@ -121,6 +148,11 @@ A64EmitX64::EmittedBlock A64EmitX64::Emit(IR::Block& block) {
 
     for (auto iter = block.begin(); iter != block.end(); ++iter) {
         IR::Inst* inst = &*iter;
+        const bool leaves_flags = LeavesFlags(inst->GetOpcode());
+        if (!leaves_flags) {
+            ctx.flags.Forget();
+        }
+        ctx.reg_alloc.KeepFlags(ctx.flags.HoldAny());
 
         // Call the relevant Emit* member function.
         switch (inst->GetOpcode()) {
@@ -154,7 +186,11 @@ A64EmitX64::EmittedBlock A64EmitX64::Emit(IR::Block& block) {
 
     if (conf.enable_cycle_counting) {
         EmitAddCycles(block.CycleCount());
+        ctx.flags.Forget();
     }
+    ctx.reg_alloc.KeepFlags(false);
+    terminal_flags = ctx.flags;
+    end_pc = A64::LocationDescriptor{block.EndLocation()}.PC();
     EmitX64::EmitTerminal(block.GetTerminal(), ctx.Location().SetSingleStepping(false), ctx.IsSingleStep());
     code.int3();
 
@@ -341,8 +377,9 @@ void A64EmitX64::EmitA64SetNZCVRaw(A64EmitContext& ctx, IR::Inst* inst) {
 
 void A64EmitX64::EmitA64SetNZCV(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
-    const Xbyak::Reg32 to_store = ctx.reg_alloc.UseScratchGpr(args[0]).cvt32();
+    const Xbyak::Reg32 to_store = ctx.reg_alloc.UseGpr(args[0]).cvt32();
     code.mov(dword[r15 + offsetof(A64JitState, cpsr_nzcv)], to_store);
+    ctx.flags.GuestSetTo(inst->GetArg(0).IsImmediate() ? nullptr : inst->GetArg(0).GetInst());
 }
 
 void A64EmitX64::EmitA64GetW(A64EmitContext& ctx, IR::Inst* inst) {
@@ -418,9 +455,12 @@ void A64EmitX64::EmitA64SetW(A64EmitContext& ctx, IR::Inst* inst) {
     if (args[1].FitsInImmediateS32()) {
         code.mov(addr, args[1].GetImmediateS32());
     } else {
-        // TODO: zext tracking, xmm variant
-        const Xbyak::Reg64 to_store = ctx.reg_alloc.UseScratchGpr(args[1]);
-        code.mov(to_store.cvt32(), to_store.cvt32());
+        // TODO: xmm variant
+        const bool is_extended = ctx.reg_alloc.IsZeroExtendedInGpr(args[1]);
+        const Xbyak::Reg64 to_store = is_extended ? ctx.reg_alloc.UseGpr(args[1]) : ctx.reg_alloc.UseScratchGpr(args[1]);
+        if (!is_extended) {
+            code.mov(to_store.cvt32(), to_store.cvt32());
+        }
         code.mov(addr, to_store);
     }
 }
@@ -662,6 +702,9 @@ void A64EmitX64::EmitTerminalImpl(IR::Term::LinkBlock terminal, IR::LocationDesc
         if (conf.enable_cycle_counting) {
             code.cmp(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 0);
             EmitLink(terminal.next, Link::Jg);
+        } else if (A64::LocationDescriptor{terminal.next}.PC() >= end_pc) {
+            // Every loop has a jump back, and a halt is noticed there.
+            EmitLink(terminal.next, Link::Jmp);
         } else {
             code.cmp(dword[r15 + offsetof(A64JitState, halt_reason)], 0);
             EmitLink(terminal.next, Link::Jz);
@@ -718,6 +761,7 @@ void A64EmitX64::EmitTerminalImpl(IR::Term::If terminal, IR::LocationDescriptor 
 
 void A64EmitX64::EmitTerminalImpl(IR::Term::CheckBit terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
     Xbyak::Label fail;
+    terminal_flags.Forget();
     code.cmp(code.byte[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, check_bit)], u8(0));
     code.jz(fail);
     EmitTerminal(terminal.then_, initial_location, is_single_step);
@@ -726,6 +770,7 @@ void A64EmitX64::EmitTerminalImpl(IR::Term::CheckBit terminal, IR::LocationDescr
 }
 
 void A64EmitX64::EmitTerminalImpl(IR::Term::CheckHalt terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
+    terminal_flags.Forget();
     code.cmp(dword[r15 + offsetof(A64JitState, halt_reason)], 0);
     code.jne(code.GetForceReturnFromRunCodeAddress());
     EmitTerminal(terminal.else_, initial_location, is_single_step);
