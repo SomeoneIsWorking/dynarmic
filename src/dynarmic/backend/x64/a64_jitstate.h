@@ -25,6 +25,9 @@ class BlockOfCode;
 struct A64JitState {
     using ProgramCounterType = u64;
 
+    /// The state register points this far into the state, so that a byte is enough to reach every general register.
+    static constexpr size_t PointerBias = 128;
+
     A64JitState() { ResetRSB(); }
 
     std::array<u64, 31> reg{};
@@ -53,7 +56,7 @@ struct A64JitState {
     u64 exclusive_address = 0;
     u64 exclusive_value = 0;
 
-    static constexpr size_t RSBSize = 8;  // MUST be a power of 2.
+    static constexpr size_t RSBSize = 32;  // MUST be a power of 2.
     static constexpr size_t RSBPtrMask = RSBSize - 1;
     u32 rsb_ptr = 0;
     std::array<u64, RSBSize> rsb_location_descriptors;
@@ -76,15 +79,15 @@ struct A64JitState {
     u32 fpsr_exc = 0;
     u32 fpsr_qc = 0;
     u32 fpcr = 0;
+    /// Its part of the unique hash.
+    u64 fpcr_hash = 0;
     u32 GetFpcr() const;
     u32 GetFpsr() const;
     void SetFpcr(u32 value);
     void SetFpsr(u32 value);
 
     u64 GetUniqueHash() const noexcept {
-        const u64 fpcr_u64 = static_cast<u64>(fpcr & A64::LocationDescriptor::fpcr_mask) << A64::LocationDescriptor::fpcr_shift;
-        const u64 pc_u64 = pc & A64::LocationDescriptor::pc_mask;
-        return pc_u64 | fpcr_u64;
+        return (pc & A64::LocationDescriptor::pc_mask) | fpcr_hash;
     }
 };
 

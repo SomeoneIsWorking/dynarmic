@@ -51,7 +51,7 @@ void A64GetSetElimination(IR::Block& block) {
         info.last_set_instruction = set_inst;
     };
 
-    const auto do_get = [](RegisterInfo& info, Iterator get_inst, TrackingType tracking_type) {
+    const auto do_get = [&block](RegisterInfo& info, Iterator get_inst, TrackingType tracking_type) {
         const auto do_nothing = [&] {
             info = {};
             info.register_value = IR::Value(&*get_inst);
@@ -65,6 +65,19 @@ void A64GetSetElimination(IR::Block& block) {
 
         if (info.tracking_type == tracking_type) {
             get_inst->ReplaceUsesWith(info.register_value);
+            return;
+        }
+
+        if (info.tracking_type == TrackingType::X && tracking_type == TrackingType::W) {
+            const auto low = block.PrependNewInst(get_inst, IR::Opcode::LeastSignificantWord, {info.register_value});
+            get_inst->ReplaceUsesWith(IR::Value(&*low));
+            return;
+        }
+
+        // What was read as a word says nothing of the rest of the register.
+        if (info.tracking_type == TrackingType::W && tracking_type == TrackingType::X && info.set_instruction_present) {
+            const auto extended = block.PrependNewInst(get_inst, IR::Opcode::ZeroExtendWordToLong, {info.register_value});
+            get_inst->ReplaceUsesWith(IR::Value(&*extended));
             return;
         }
 

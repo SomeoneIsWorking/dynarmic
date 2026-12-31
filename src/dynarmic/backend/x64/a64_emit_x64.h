@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -29,18 +30,24 @@
 
 namespace Dynarmic::Backend::X64 {
 
-/// A processor's own table of the blocks that jumps to computed addresses reached last.
+/// A processor's own table of the blocks that jumps to computed addresses reached last. Each place has a second one beside it.
+/// Many places are in use at once, so a larger table costs more in cache misses than it saves in lookups.
 struct FastDispatchTable {
     struct Entry {
         u64 location_descriptor = 0xFFFF'FFFF'FFFF'FFFFull;
         const void* code_ptr = nullptr;
     };
     static_assert(sizeof(Entry) == 0x10);
-    static constexpr u64 mask = 0xFFFFF0;
-    static constexpr size_t size = 0x100000;
+    static constexpr size_t size = 0x8000;
+    static constexpr u64 mask = (size - 1) * sizeof(Entry);
 
-    std::array<Entry, size> entries;
+    alignas(64) std::array<Entry, size> entries;
 };
+
+/// Whether r13 holds what is added to a guest address. Without it, a guest address is the address itself.
+inline bool HasFastmemBase(const A64::UserConfig& conf) {
+    return conf.fastmem_pointer && (*conf.fastmem_pointer != 0 || conf.fastmem_address_space_bits != 64);
+}
 
 struct A64EmitContext final : public EmitContext {
     A64EmitContext(const A64::UserConfig& conf, RegAlloc& reg_alloc, IR::Block& block);
@@ -88,14 +95,17 @@ public:
         A64::LocationDescriptor location;
         A64::LocationDescriptor end_location;
         BlockDescriptor descriptor;
+        /// Where its emitter was before it.
+        BlockOfCode::Cursor begin;
     };
 
     /**
      * Emit host machine code for a basic block with intermediate representation `block`.
      * Nothing runs or knows it until `Publish`.
+     * `flags_end_with_block`: whatever comes after it sets the guest's flags before it reads them.
      * @note block is modified.
      */
-    EmittedBlock Emit(IR::Block& block);
+    EmittedBlock Emit(IR::Block& block, bool flags_end_with_block);
     /// Makes the block emitted last known. The next ones need `Blocks().mutex`.
     void Publish(const EmittedBlock& block);
     /// Gives up the block emitted last.
@@ -118,7 +128,7 @@ protected:
 
     template<auto callback>
     StateCallback UserCallback() const {
-        return StateCallback{Devirtualize<callback>(conf.callbacks), offsetof(A64JitState, callbacks)};
+        return StateCallback{Devirtualize<callback>(conf.callbacks), offsetof(A64JitState, callbacks) - A64JitState::PointerBias};
     }
     void EmitLoadUserConfig(Xbyak::Reg64 reg);
     void EmitLoadMonitorAddressPointer(Xbyak::Reg64 reg);
@@ -162,6 +172,14 @@ protected:
 
     // Memory access helpers
     void EmitCheckMemoryAbort(A64EmitContext& ctx, IR::Inst* inst, Xbyak::Label* end = nullptr);
+    void EmitDirectAccessFallback(A64EmitContext& ctx, const void* access, Xbyak::Reg64 vaddr, s32 offset, void (*fallback)(), const DoNotFastmemMarker& marker);
+    /// `value` holds what the fallback reads or writes, between `before` and `after`.
+    void EmitVectorAccessFallback(A64EmitContext& ctx, const void* access, Xbyak::Reg64 vaddr, s32 offset, Xbyak::Reg64 value, void (*fallback)(), const DoNotFastmemMarker& marker, std::function<void()> before, std::function<void()> after);
+    /// Direct accesses to a value in a vector register.
+    template<std::size_t bitsize>
+    void EmitVectorRead(A64EmitContext& ctx, IR::Inst* inst, RegAlloc::ArgumentInfo& args);
+    template<std::size_t bitsize>
+    void EmitVectorWrite(A64EmitContext& ctx, IR::Inst* inst, RegAlloc::ArgumentInfo& args);
     template<std::size_t bitsize, auto callback>
     void EmitMemoryRead(A64EmitContext& ctx, IR::Inst* inst);
     template<std::size_t bitsize, auto callback>
@@ -188,6 +206,12 @@ protected:
 
     void InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& locations);
     void EmitReturnToDispatchAt(const IR::LocationDescriptor& location);
+    bool IsDirectAccess(const A64EmitContext& ctx, const IR::Inst& inst) const;
+    /// A link that leads back to the dispatcher for as long as the target is not known.
+    void EmitLinkOrReturn(const IR::LocationDescriptor& target, Link link, IR::Cond cond = IR::Cond::AL);
+    /// The target of a terminal that is one jump whatever happens.
+    std::optional<IR::LocationDescriptor> PlainJumpTarget(const IR::Terminal& terminal, bool is_single_step) const;
+    void EmitBranches(IR::Cond cond, const IR::Terminal& then_, const IR::Terminal& else_, IR::LocationDescriptor initial_location, bool is_single_step);
 };
 
 }  // namespace Dynarmic::Backend::X64

@@ -191,6 +191,8 @@ if ("A64" IN_LIST DYNARMIC_FRONTENDS)
         frontend/A64/a64_location_descriptor.cpp
         frontend/A64/a64_location_descriptor.h
         frontend/A64/decoder/a64.h
+        frontend/A64/flag_liveness.cpp
+        frontend/A64/flag_liveness.h
         frontend/A64/decoder/a64.inc
         frontend/A64/translate/a64_translate.cpp
         frontend/A64/translate/a64_translate.h
@@ -301,6 +303,8 @@ if ("x86_64" IN_LIST ARCHITECTURE)
         backend/x64/emit_x64_vector.cpp
         backend/x64/emit_x64_vector_floating_point.cpp
         backend/x64/emit_x64_vector_saturation.cpp
+        backend/x64/instruction_folding.cpp
+        backend/x64/instruction_folding.h
         backend/x64/exclusive_monitor.cpp
         backend/x64/exclusive_monitor_friend.h
         backend/x64/fallback_table.h

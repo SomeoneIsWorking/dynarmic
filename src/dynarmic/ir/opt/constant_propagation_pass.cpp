@@ -130,7 +130,7 @@ void FoldAND(IR::Inst& inst, bool is_32_bit) {
         const auto rhs = inst.GetArg(1);
         if (rhs.IsZero()) {
             ReplaceUsesWith(inst, is_32_bit, 0);
-        } else if (rhs.HasAllBitsSet()) {
+        } else if (rhs.HasAllBitsSet() && !inst.HasAssociatedPseudoOperation()) {
             inst.ReplaceUsesWith(inst.GetArg(0));
         }
     }

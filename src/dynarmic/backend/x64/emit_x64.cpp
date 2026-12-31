@@ -40,14 +40,65 @@ void EmitContext::EraseInstruction(IR::Inst* inst) {
     inst->ClearArgs();
 }
 
-void LoadFlagsForCond(BlockOfCode& code, HostFlags& flags, IR::Cond cond) {
+IR::Cond LoadFlagsForCond(BlockOfCode& code, HostFlags& flags, IR::Cond cond) {
     if (!flags.HoldGuest()) {
+        ASSERT(flags.AreGuestInMemory());
         code.mov(eax, dword[r15 + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
         code.LoadRequiredFlagsForCondFromRax(cond);
         flags.Forget();
-    } else if (cond == IR::Cond::HI || cond == IR::Cond::LS) {
-        code.cmc();
-        flags.Forget();
+        return cond;
+    }
+    switch (cond) {
+    case IR::Cond::HI:
+    case IR::Cond::LS:
+        // The processor's unsigned comparisons know only its own carry of a subtraction.
+        if (!flags.HoldInvertedCarry()) {
+            code.cmc();
+            flags.InvertCarry();
+        }
+        return cond;
+    case IR::Cond::CS:
+        return flags.HoldInvertedCarry() ? IR::Cond::CC : cond;
+    case IR::Cond::CC:
+        return flags.HoldInvertedCarry() ? IR::Cond::CS : cond;
+    default:
+        return cond;
+    }
+}
+
+/// The low half of the opcodes of conditional instructions.
+static u8 ConditionCode(IR::Cond cond) {
+    switch (cond) {
+    case IR::Cond::VS:
+        return 0x0;
+    case IR::Cond::VC:
+        return 0x1;
+    case IR::Cond::CS:
+        return 0x2;
+    case IR::Cond::CC:
+        return 0x3;
+    case IR::Cond::EQ:
+        return 0x4;
+    case IR::Cond::NE:
+        return 0x5;
+    case IR::Cond::LS:
+        return 0x6;
+    case IR::Cond::HI:
+        return 0x7;
+    case IR::Cond::MI:
+        return 0x8;
+    case IR::Cond::PL:
+        return 0x9;
+    case IR::Cond::LT:
+        return 0xC;
+    case IR::Cond::GE:
+        return 0xD;
+    case IR::Cond::LE:
+        return 0xE;
+    case IR::Cond::GT:
+        return 0xF;
+    default:
+        ASSERT_FALSE("Not a condition: {}", static_cast<size_t>(cond));
     }
 }
 
@@ -198,7 +249,8 @@ void EmitX64::EmitGetNZFromOp(EmitContext& ctx, IR::Inst* inst) {
 }
 
 void EmitX64::EmitGetNZCVFromOp(EmitContext& ctx, IR::Inst* inst) {
-    if (ctx.reg_alloc.IsValueLive(inst)) {
+    const bool is_flags_only = ctx.folds.Of(inst).is_flags_only;
+    if (ctx.reg_alloc.IsValueLive(inst) || (is_flags_only && ctx.flags.Hold(inst))) {
         ctx.reg_alloc.RegisterPseudoOperation(inst);
         return;
     }
@@ -219,6 +271,15 @@ void EmitX64::EmitGetNZCVFromOp(EmitContext& ctx, IR::Inst* inst) {
             UNREACHABLE();
         }
     }();
+
+    if (is_flags_only) {
+        if (!ctx.flags.HoldResultOf(inst->GetArg(0).GetInst())) {
+            const Xbyak::Reg value = ctx.reg_alloc.UseGpr(args[0]).changeBit(bitsize);
+            code.test(value, value);
+        }
+        ctx.flags.SetToOnly(inst, false);
+        return;
+    }
 
     const Xbyak::Reg64 nzcv = ctx.reg_alloc.ScratchGpr(HostLoc::RAX);
     const Xbyak::Reg value = ctx.reg_alloc.UseGpr(args[0]).changeBit(bitsize);
@@ -284,59 +345,57 @@ void EmitX64::EmitAddCycles(size_t cycles) {
 
 Xbyak::Label EmitX64::EmitCond(IR::Cond cond) {
     Xbyak::Label pass;
-
-    LoadFlagsForCond(code, terminal_flags, cond);
+    const IR::Cond host_cond = LoadFlagsForCond(code, terminal_flags, cond);
     terminal_flags.Forget();
+    EmitJump(host_cond, pass);
+    return pass;
+}
 
-    switch (cond) {
-    case IR::Cond::EQ:
-        code.jz(pass);
+void EmitX64::EmitJump(IR::Cond cond, Xbyak::Label& target) {
+    switch (ConditionCode(cond)) {
+    case 0x0:
+        code.jo(target);
         break;
-    case IR::Cond::NE:
-        code.jnz(pass);
+    case 0x1:
+        code.jno(target);
         break;
-    case IR::Cond::CS:
-        code.jc(pass);
+    case 0x2:
+        code.jc(target);
         break;
-    case IR::Cond::CC:
-        code.jnc(pass);
+    case 0x3:
+        code.jnc(target);
         break;
-    case IR::Cond::MI:
-        code.js(pass);
+    case 0x4:
+        code.jz(target);
         break;
-    case IR::Cond::PL:
-        code.jns(pass);
+    case 0x5:
+        code.jnz(target);
         break;
-    case IR::Cond::VS:
-        code.jo(pass);
+    case 0x6:
+        code.jna(target);
         break;
-    case IR::Cond::VC:
-        code.jno(pass);
+    case 0x7:
+        code.ja(target);
         break;
-    case IR::Cond::HI:
-        code.ja(pass);
+    case 0x8:
+        code.js(target);
         break;
-    case IR::Cond::LS:
-        code.jna(pass);
+    case 0x9:
+        code.jns(target);
         break;
-    case IR::Cond::GE:
-        code.jge(pass);
+    case 0xC:
+        code.jl(target);
         break;
-    case IR::Cond::LT:
-        code.jl(pass);
+    case 0xD:
+        code.jge(target);
         break;
-    case IR::Cond::GT:
-        code.jg(pass);
+    case 0xE:
+        code.jle(target);
         break;
-    case IR::Cond::LE:
-        code.jle(pass);
-        break;
-    default:
-        ASSERT_MSG(false, "Unknown cond {}", static_cast<size_t>(cond));
+    case 0xF:
+        code.jg(target);
         break;
     }
-
-    return pass;
 }
 
 EmitX64::BlockDescriptor EmitX64::RegisterBlock(const IR::LocationDescriptor& descriptor, CodePtr entrypoint, size_t size) {
@@ -360,11 +419,10 @@ void EmitX64::EmitTerminal(IR::Terminal terminal, IR::LocationDescriptor initial
     });
 }
 
-void EmitX64::EmitLink(const IR::LocationDescriptor& target, Link link) {
-    const size_t opcode_size = link == Link::Jmp ? 1 : link == Link::Rcx ? 3 : 2;
-    while ((code.getCurr<size_t>() + opcode_size) % sizeof(s32) != 0) {
-        code.nop();
-    }
+void EmitX64::EmitLink(const IR::LocationDescriptor& target, Link link, IR::Cond cond) {
+    const size_t opcode_size = link == Link::Jmp ? 1 : link == Link::Rcx ? 3
+                                                                         : 2;
+    code.nop((0 - (code.getCurr<size_t>() + opcode_size)) % sizeof(s32));
     switch (link) {
     case Link::Jmp:
         code.db(0xE9);
@@ -375,12 +433,17 @@ void EmitX64::EmitLink(const IR::LocationDescriptor& target, Link link) {
     case Link::Jg:
         code.dw(0x8F0F);
         break;
+    case Link::Conditional:
+        code.db(0x0F);
+        code.db(0x80 | ConditionCode(cond));
+        break;
     case Link::Rcx:
         code.db(0x48);
         code.dw(0x0D8D);
         break;
     }
-    new_links.push_back({static_cast<u32>(code.getCurr() - code.getCode()), link == Link::Rcx, target});
+    const u32 displacement_offset = static_cast<u32>(code.getCurr() - code.getCode());
+    new_links.push_back({displacement_offset, link == Link::Rcx, displacement_offset + u32(sizeof(s32)), target});
     code.dd(0);
 }
 

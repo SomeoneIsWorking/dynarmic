@@ -3,6 +3,10 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#ifdef __linux__
+#    include <sys/mman.h>
+#endif
+
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -656,3 +660,206 @@ TEST_CASE("A64: Random forward jumps without cycle counting", "[a64]") {
         REQUIRE(uni_env.modified_memory == jit_env.modified_memory);
     }
 }
+
+#ifdef __linux__
+
+namespace {
+
+/// Real memory at an address, with a second half that only callbacks can reach.
+class HalfHiddenMemory {
+public:
+    static constexpr u64 address = 0x10'0000'0000;
+    static constexpr size_t half = 0x10000;
+
+    HalfHiddenMemory() {
+        REQUIRE(mmap(Start(), 2 * half, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == Start());
+        REQUIRE(mprotect(Start(), half, PROT_READ | PROT_WRITE) == 0);
+    }
+    ~HalfHiddenMemory() { munmap(Start(), 2 * half); }
+    HalfHiddenMemory(const HalfHiddenMemory&) = delete;
+    HalfHiddenMemory& operator=(const HalfHiddenMemory&) = delete;
+
+    static u8* Start() { return reinterpret_cast<u8*>(address); }
+};
+
+/// Has `contents` where `HalfHiddenMemory` is.
+class HalfHiddenEnv final : public A64TestEnv {
+public:
+    std::uint8_t MemoryRead8(u64 vaddr) override {
+        const u64 offset = vaddr - HalfHiddenMemory::address;
+        return offset < contents.size() ? contents[offset] : A64TestEnv::MemoryRead8(vaddr);
+    }
+    void MemoryWrite8(u64 vaddr, std::uint8_t value) override { contents.at(vaddr - HalfHiddenMemory::address) = value; }
+    void CallSVC(u32) override { jit->HaltExecution(); }
+
+    std::vector<u8> contents = std::vector<u8>(2 * HalfHiddenMemory::half);
+    A64::Jit* jit = nullptr;
+};
+
+/// X8 to X11 are addresses, X12 and X13 are small.
+u32 RandomAccess() {
+    const u32 base = RandInt<u32>(8, 11) << 5;
+    const u32 value = RandInt<u32>(0, 7);
+    const u32 size = RandInt<u32>(0, 3) << 30;
+    const u32 load = RandInt<u32>(0, 1) << 22;
+    const u32 is_vector = RandInt<u32>(0, 1) << 26;
+    switch (RandInt<u32>(0, 4)) {
+    case 4:
+        return 0x39000000 | size | RandInt<u32>(0, 500) << 10 | base | base >> 5;  // The address itself
+    case 0:
+        return 0x39000000 | size | is_vector | load | RandInt<u32>(0, 500) << 10 | base | value;  // Offset
+    case 1: {
+        static constexpr std::array<u32, 3> modes{0x000, 0x400, 0xC00};  // LDUR, after, before
+        return 0x38000000 | size | is_vector | load | RandInt<u32>(0, 511) << 12 | modes[RandInt<size_t>(0, 2)] | base | value;
+    }
+    case 2:
+        return 0x38206800 | size | is_vector | load | RandInt<u32>(12, 13) << 16 | RandInt<u32>(0, 1) << 12 | base | value;  // Register
+    default: {
+        const u32 mode = RandInt<u32>(1, 3) << 23;
+        const u32 second = load ? (value + 1) % 8 : RandInt<u32>(0, 7);
+        return 0x28000000 | RandInt<u32>(0, 1) << 31 | mode | load | RandInt<u32>(0, 127) << 15 | second << 10 | base | value;  // Pair
+    }
+    }
+}
+
+/// Sums, some with a shifted operand, and what often lies between them.
+u32 RandomSum() {
+    const u32 is_long = RandInt<u32>(0, 1) << 31;
+    const u32 is_subtraction = RandInt<u32>(0, 1) << 30;
+    const u32 registers = RandInt<u32>(0, 7) << 5 | RandInt<u32>(0, 7);
+    switch (RandInt<u32>(0, 3)) {
+    case 0:
+        return 0x0B000000 | is_long | is_subtraction | RandInt<u32>(0, 7) << 16 | RandInt<u32>(0, 4) << 10 | registers;
+    case 1:
+        return 0x11000000 | is_long | is_subtraction | RandInt<u32>(0, 4095) << 10 | registers;
+    case 2:
+        return 0x53001C00 | registers;  // UXTB
+    default:
+        return 0x0A000000 | is_long | RandInt<u32>(0, 2) << 29 | RandInt<u32>(0, 7) << 16 | registers;  // AND, ORR, EOR
+    }
+}
+
+/// Floating-point numbers in the lowest part of a vector register, whose rest is seldom zero.
+u32 RandomScalar() {
+    const u32 is_double = RandInt<u32>(0, 1) << 22;
+    const u32 registers = RandInt<u32>(0, 7) << 5 | RandInt<u32>(0, 7);
+    const u32 second = RandInt<u32>(0, 7) << 16;
+    static constexpr std::array<u32, 6> two_operands{0x1E202800, 0x1E203800, 0x1E200800, 0x1E208800, 0x1E204800, 0x1E205800};
+    static constexpr std::array<u32, 3> one_operand{0x1E204000, 0x1E20C000, 0x1E214000};
+    // Between general and vector registers, between the two sizes, and to every part of a vector.
+    static constexpr std::array<u32, 9> moves{0x1E260000, 0x1E270000, 0x9E660000, 0x9E670000, 0x1E22C000, 0x1E624000, 0x1E220000, 0x4E040400, 0x4E080400};
+    switch (RandInt<u32>(0, 5)) {
+    case 0:
+        return 0x1E202000 | is_double | second | (registers & 0x3E0);  // FCMP
+    case 1:
+        return 0x1E200C00 | is_double | second | RandInt<u32>(0, 13) << 12 | registers;  // FCSEL
+    case 2:
+        return one_operand[RandInt<size_t>(0, one_operand.size() - 1)] | is_double | registers;
+    case 3:
+        return moves[RandInt<size_t>(0, moves.size() - 1)] | registers;
+    default:
+        return two_operands[RandInt<size_t>(0, two_operands.size() - 1)] | is_double | second | registers;
+    }
+}
+
+}  // namespace
+
+// Hidden: Catch takes the signal handler back at the start of every test, so this one has to run alone.
+TEST_CASE("A64: Random jumps and memory accesses without callbacks", "[.a64faults]") {
+    HalfHiddenMemory memory;
+    HalfHiddenEnv jit_env;
+    HalfHiddenEnv uni_env;
+    A64::UserConfig conf{&jit_env};
+    conf.enable_cycle_counting = false;
+    conf.fastmem_pointer = 0;
+    conf.fastmem_address_space_bits = 64;
+    conf.recompile_on_fastmem_failure = false;
+    A64::Jit jit{conf};
+    jit_env.jit = &jit;
+    A64Unicorn uni{uni_env};
+
+    constexpr size_t instruction_count = 60;
+    for (size_t iteration = 0; iteration < 20000; ++iteration) {
+        A64Unicorn::RegisterArray regs;
+        A64Unicorn::VectorArray vecs;
+        std::generate(regs.begin(), regs.end(), [] { return RandInt<u64>(0, ~u64(0)); });
+        std::generate(vecs.begin(), vecs.end(), RandomVector);
+        for (size_t i = 0; i < 4; ++i) {
+            regs[RandInt<size_t>(0, 7)] = RandInt<u32>(0, 1) == 0 ? regs[RandInt<size_t>(0, 7)] : RandInt<u64>(0, 2) - 1;
+        }
+        const bool is_hidden_used = iteration % 8 == 0;
+        for (size_t i = 8; i < 12; ++i) {
+            const u64 part = is_hidden_used && RandInt<u32>(0, 1) == 0 ? HalfHiddenMemory::half : 0;
+            regs[i] = HalfHiddenMemory::address + part + 0x7000 + RandInt<u64>(0, 0x1000);
+        }
+        regs[12] = RandInt<u64>(0, 0x100);
+        regs[13] = RandInt<u64>(0, 0x100) - 0x80;
+
+        std::vector<u32> instructions;
+        while (instructions.size() < instruction_count) {
+            const u32 kind = RandInt<u32>(0, 99);
+            if (kind < 30) {
+                instructions.push_back(RandomAccess());
+            } else if (kind < 45) {
+                instructions.push_back(RandomScalar());
+            } else if (kind < 57) {
+                instructions.push_back(RandomSum());
+            } else if (kind < 70) {
+                instructions.push_back(RandomCompare());
+            } else if (kind < 80) {
+                instructions.push_back(RandomConditional());
+            } else {
+                instructions.push_back(RandomForwardJump(instruction_count - instructions.size()));
+            }
+        }
+
+        for (size_t i = 0; i < 0x200; ++i) {
+            // Zeros are common, so that the tests for zero are met.
+            uni_env.contents[RandInt<size_t>(0, uni_env.contents.size() - 1)] = static_cast<u8>(RandInt<u32>(0, 0xFF));
+        }
+        jit_env.contents = uni_env.contents;
+        std::copy_n(uni_env.contents.data(), HalfHiddenMemory::half, HalfHiddenMemory::Start());
+
+        const u64 start = 0x8000;
+        const u32 pstate = RandInt<u32>(0, 0xF) << 28;
+        const auto prepare = [&](A64TestEnv& env, auto& processor, u32 last) {
+            env.code_mem = instructions;
+            env.code_mem.push_back(last);
+            env.code_mem_start_address = start;
+            env.interrupts.clear();
+            env.ticks_left = instruction_count + 1;
+            processor.SetRegisters(regs);
+            processor.SetVectors(vecs);
+            processor.SetPC(start);
+            processor.SetSP(HalfHiddenMemory::address);
+            processor.SetPstate(pstate);
+        };
+        prepare(jit_env, jit, 0xD4000001);  // SVC 0
+        prepare(uni_env, uni, 0x14000000);  // B .
+        jit.ClearCache();
+        uni.ClearPageCache();
+        jit.Run();
+        uni.Run();
+        std::copy_n(HalfHiddenMemory::Start(), HalfHiddenMemory::half, jit_env.contents.data());
+
+        SCOPE_FAIL {
+            for (const u32 instruction : instructions) {
+                fmt::print("{:08x} {}\n", instruction, Common::DisassembleAArch64(instruction));
+            }
+            for (size_t i = 0; i < regs.size(); ++i) {
+                fmt::print("x{:<2}: {:016x} -> {:016x}, not {:016x}\n", i, regs[i], uni.GetRegisters()[i], jit.GetRegisters()[i]);
+            }
+            fmt::print("pstate {:08x} -> {:08x}, not {:08x}\n", pstate, uni.GetPstate(), jit.GetPstate());
+            jit.DumpDisassembly();
+        };
+        REQUIRE(uni_env.interrupts.empty());
+        REQUIRE(uni.GetPC() == start + instruction_count * 4);
+        REQUIRE(jit.GetPC() == uni.GetPC() + 4);
+        REQUIRE(uni.GetRegisters() == jit.GetRegisters());
+        REQUIRE(uni.GetVectors() == jit.GetVectors());
+        REQUIRE((uni.GetPstate() & 0xF0000000) == (jit.GetPstate() & 0xF0000000));
+        REQUIRE(uni_env.contents == jit_env.contents);
+    }
+}
+
+#endif

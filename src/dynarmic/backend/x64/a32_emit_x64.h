@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -114,6 +115,14 @@ protected:
 
     // Memory access helpers
     void EmitCheckMemoryAbort(A32EmitContext& ctx, IR::Inst* inst, Xbyak::Label* end = nullptr);
+    void EmitDirectAccessFallback(A32EmitContext& ctx, const void* access, Xbyak::Reg64 vaddr, s32 offset, void (*fallback)(), const DoNotFastmemMarker& marker);
+    /// `value` holds what the fallback reads or writes, between `before` and `after`.
+    void EmitVectorAccessFallback(A32EmitContext& ctx, const void* access, Xbyak::Reg64 vaddr, s32 offset, Xbyak::Reg64 value, void (*fallback)(), const DoNotFastmemMarker& marker, std::function<void()> before, std::function<void()> after);
+    /// Direct accesses to a value in a vector register.
+    template<std::size_t bitsize>
+    void EmitVectorRead(A32EmitContext& ctx, IR::Inst* inst, RegAlloc::ArgumentInfo& args);
+    template<std::size_t bitsize>
+    void EmitVectorWrite(A32EmitContext& ctx, IR::Inst* inst, RegAlloc::ArgumentInfo& args);
     template<std::size_t bitsize, auto callback>
     void EmitMemoryRead(A32EmitContext& ctx, IR::Inst* inst);
     template<std::size_t bitsize, auto callback>

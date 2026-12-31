@@ -234,7 +234,10 @@ void EmitX64::EmitVectorGetElement32(EmitContext& ctx, IR::Inst* inst) {
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
 
-    // TODO: DefineValue directly on Argument for index == 0
+    if (index == 0 && args[0].IsInXmm()) {
+        ctx.reg_alloc.DefineValue(inst, args[0]);
+        return;
+    }
 
     const Xbyak::Reg32 dest = ctx.reg_alloc.ScratchGpr().cvt32();
 
@@ -255,8 +258,12 @@ void EmitX64::EmitVectorGetElement64(EmitContext& ctx, IR::Inst* inst) {
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
 
+    if (index == 0 && args[0].IsInXmm()) {
+        ctx.reg_alloc.DefineValue(inst, args[0]);
+        return;
+    }
+
     if (index == 0) {
-        // TODO: DefineValue directly on Argument for index == 0
         const Xbyak::Reg64 dest = ctx.reg_alloc.ScratchGpr().cvt64();
         const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(args[0]);
         code.movq(dest, source);

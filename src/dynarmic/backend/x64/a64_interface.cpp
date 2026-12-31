@@ -26,6 +26,7 @@
 #include "dynarmic/backend/x64/jitstate_info.h"
 #include "dynarmic/common/atomic.h"
 #include "dynarmic/common/x64_disassemble.h"
+#include "dynarmic/frontend/A64/flag_liveness.h"
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/ir/basic_block.h"
@@ -37,9 +38,9 @@ using namespace Backend::X64;
 
 static RunCodeCallbacks GenRunCodeCallbacks(A64::UserCallbacks* cb, CodePtr (*LookupBlock)(void* jit), const A64::UserConfig& conf) {
     return RunCodeCallbacks{
-        std::make_unique<StateCallback>(LookupBlock, offsetof(A64JitState, jit)),
-        std::make_unique<StateCallback>(Devirtualize<&A64::UserCallbacks::AddTicks>(cb), offsetof(A64JitState, callbacks)),
-        std::make_unique<StateCallback>(Devirtualize<&A64::UserCallbacks::GetTicksRemaining>(cb), offsetof(A64JitState, callbacks)),
+        std::make_unique<StateCallback>(LookupBlock, offsetof(A64JitState, jit) - A64JitState::PointerBias),
+        std::make_unique<StateCallback>(Devirtualize<&A64::UserCallbacks::AddTicks>(cb), offsetof(A64JitState, callbacks) - A64JitState::PointerBias),
+        std::make_unique<StateCallback>(Devirtualize<&A64::UserCallbacks::GetTicksRemaining>(cb), offsetof(A64JitState, callbacks) - A64JitState::PointerBias),
         conf.enable_cycle_counting,
     };
 }
@@ -49,7 +50,7 @@ static std::function<void(BlockOfCode&)> GenRCP(const A64::UserConfig& conf) {
         if (conf.page_table) {
             code.mov(code.r14, mcl::bit_cast<u64>(conf.page_table));
         }
-        if (conf.fastmem_pointer) {
+        if (HasFastmemBase(conf)) {
             code.mov(code.r13, *conf.fastmem_pointer);
         }
     };
@@ -90,12 +91,13 @@ struct Translations::Impl final {
             const auto begin = std::chrono::steady_clock::now();
             const std::shared_lock emitting_lock{emitting};
             IR::Block ir_block = MakeBlock(location, callbacks);
+            const bool flags_end_with_block = DoFlagsEndWith(ir_block, callbacks);
             const Worker worker{*this};
             if (!worker.HasRoom()) {
                 is_full = true;
                 return nullptr;
             }
-            const auto emitted = worker->emitter.Emit(ir_block);
+            const auto emitted = worker->emitter.Emit(ir_block, flags_end_with_block);
 
             std::unique_lock lock{blocks.mutex};
             if (const auto block = emitter.GetBasicBlock(location)) {
@@ -256,6 +258,12 @@ private:
         Optimization::VerificationPass(ir_block);
 #endif
         return ir_block;
+    }
+
+    /// Whether nothing after the block can tell what flags it left. With cycle counting the user can: it stops anywhere.
+    bool DoFlagsEndWith(const IR::Block& block, UserCallbacks& callbacks) const {
+        return !conf.enable_cycle_counting && !A64::LocationDescriptor{block.Location()}.SingleStepping()
+            && AreFlagsOverwritten(block.GetTerminal(), [&callbacks](u64 vaddr) { return callbacks.MemoryReadCode(vaddr); });
     }
 
     /// Held shared by every thread that emits code.

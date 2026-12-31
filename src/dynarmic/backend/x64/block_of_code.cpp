@@ -249,11 +249,35 @@ BlockOfCode::BlockOfCode(BlockOfCode& primary)
 void BlockOfCode::SetRegion(size_t begin, size_t size) {
     ASSERT(begin + size <= maxSize_);
     setSize(begin);
-    region_end = begin + size;
+    cold_cursor = begin + size / 4 * 3;
+    region_end = cold_cursor;
+    cold_end = begin + size;
 #ifdef _WIN32
     committed_size = begin;
 #endif
     EnsureMemoryCommitted(size);
+}
+
+void BlockOfCode::EnterCold() {
+    ASSERT(cold_end != 0 && !is_in_cold);
+    is_in_cold = true;
+    const size_t hot_cursor = size_;
+    setSize(cold_cursor);
+    cold_cursor = hot_cursor;
+}
+
+void BlockOfCode::LeaveCold() {
+    ASSERT(is_in_cold);
+    is_in_cold = false;
+    const size_t hot_cursor = cold_cursor;
+    cold_cursor = size_;
+    setSize(hot_cursor);
+}
+
+void BlockOfCode::SetCursor(Cursor cursor) {
+    ASSERT(!is_in_cold);
+    setSize(cursor.hot);
+    cold_cursor = cursor.cold;
 }
 
 void BlockOfCode::PreludeComplete() {
@@ -290,7 +314,10 @@ void BlockOfCode::ClearCache() {
 
 size_t BlockOfCode::SpaceRemaining() const {
     ASSERT(prelude_complete);
-    return size_ < region_end ? region_end - size_ : 0;
+    const size_t hot = size_ < region_end ? region_end - size_ : 0;
+    // The cold part of a block is the smaller one.
+    const size_t cold = cold_cursor < cold_end ? cold_end - cold_cursor : 0;
+    return cold_end == 0 ? hot : std::min(hot, cold * 4);
 }
 
 void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
@@ -340,7 +367,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     //    that the stack is appropriately aligned for CALLs.
     ABI_PushCalleeSaveRegistersAndAdjustStack(*this, sizeof(StackLayout));
 
-    mov(r15, ABI_PARAM1);
+    lea(r15, ptr[ABI_PARAM1 + jsi.pointer_bias]);
     mov(rbx, ABI_PARAM2);  // save temporarily in non-volatile register
 
     if (cb->enable_cycle_counting) {
@@ -362,7 +389,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     ABI_PushCalleeSaveRegistersAndAdjustStack(*this, sizeof(StackLayout));
 
-    mov(r15, ABI_PARAM1);
+    lea(r15, ptr[ABI_PARAM1 + jsi.pointer_bias]);
 
     if (cb->enable_cycle_counting) {
         mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)], 1);

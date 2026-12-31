@@ -163,7 +163,9 @@ template<>
 [[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A64EmitContext>(BlockOfCode& code, A64EmitContext& ctx, Xbyak::Label& abort, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp) {
     const size_t unused_top_bits = 64 - ctx.conf.fastmem_address_space_bits;
 
-    if (unused_top_bits == 0) {
+    if (!HasFastmemBase(ctx.conf)) {
+        return vaddr;
+    } else if (unused_top_bits == 0) {
         return r13 + vaddr;
     } else if (ctx.conf.silently_mirror_fastmem) {
         if (!tmp) {
@@ -197,6 +199,12 @@ template<>
         }
         return r13 + vaddr;
     }
+}
+
+/// Of an access that `InstructionFold::is_direct_access` holds for.
+template<typename EmitContext>
+Xbyak::RegExp EmitDirectVAddr(const EmitContext& ctx, Xbyak::Reg64 vaddr, s32 offset) {
+    return (HasFastmemBase(ctx.conf) ? r13 + vaddr : Xbyak::RegExp{vaddr}) + offset;
 }
 
 template<std::size_t bitsize>

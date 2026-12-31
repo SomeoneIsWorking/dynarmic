@@ -49,13 +49,115 @@ FakeCall AxxEmitX64::FastmemCallback(u64 rip_) {
     return result;
 }
 
+void AxxEmitX64::EmitDirectAccessFallback(AxxEmitContext& ctx, const void* access, Xbyak::Reg64 vaddr, s32 offset, void (*fallback)(), const DoNotFastmemMarker& marker) {
+    const u64 rip = mcl::bit_cast<u64>(access);
+    FastmemPatchInfo patch{
+        .resume_rip = code.getCurr<u64>(),
+        .callback = mcl::bit_cast<u64>(fallback),
+        .marker = marker,
+        .recompile = conf.recompile_on_fastmem_failure,
+    };
+    if (offset == 0) {
+        AddFastmemPatch(rip, patch);
+        return;
+    }
+    // The fallback takes the whole address, and the register goes on to be used without the offset.
+    ctx.deferred_emits.emplace_back([=, this]() mutable {
+        const u64 resume = patch.resume_rip;
+        patch.callback = code.getCurr<u64>();
+        code.lea(vaddr, ptr[vaddr + offset]);
+        code.jmp(mcl::bit_cast<const void*>(fallback), code.T_NEAR);
+        patch.resume_rip = code.getCurr<u64>();
+        code.lea(vaddr, ptr[vaddr - offset]);
+        code.jmp(mcl::bit_cast<const void*>(resume), code.T_NEAR);
+        AddFastmemPatch(rip, patch);
+    });
+}
+
+template<std::size_t bitsize>
+void AxxEmitX64::EmitVectorRead(AxxEmitContext& ctx, IR::Inst* inst, RegAlloc::ArgumentInfo& args) {
+    const s32 offset = ctx.folds.Of(inst).address_offset;
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(args[1]);
+    const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm();
+    const Xbyak::RegExp source = EmitDirectVAddr(ctx, vaddr, offset);
+    const void* const access = code.getCurr();
+    if constexpr (bitsize == 32) {
+        code.movss(result, dword[source]);
+    } else {
+        code.movq(result, qword[source]);
+    }
+    const Xbyak::Reg64 value = vaddr.getIdx() == rax.getIdx() ? rcx : rax;
+    const auto fallback = read_fallbacks[std::make_tuple(false, bitsize, vaddr.getIdx(), value.getIdx())];
+    EmitVectorAccessFallback(ctx, access, vaddr, offset, value, fallback, DoNotFastmemMarker{ctx.Location(), inst->GetName()}, {}, [=, this] {
+        code.movq(result, value);
+    });
+    ctx.reg_alloc.DefineValue(inst, result);
+}
+
+template<std::size_t bitsize>
+void AxxEmitX64::EmitVectorWrite(AxxEmitContext& ctx, IR::Inst* inst, RegAlloc::ArgumentInfo& args) {
+    const s32 offset = ctx.folds.Of(inst).address_offset;
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(args[1]);
+    const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(args[2]);
+    const Xbyak::RegExp destination = EmitDirectVAddr(ctx, vaddr, offset);
+    const void* const access = code.getCurr();
+    if constexpr (bitsize == 32) {
+        code.movss(dword[destination], source);
+    } else {
+        code.movq(qword[destination], source);
+    }
+    const Xbyak::Reg64 value = vaddr.getIdx() == rax.getIdx() ? rcx : rax;
+    const auto fallback = write_fallbacks[std::make_tuple(false, bitsize, vaddr.getIdx(), value.getIdx())];
+    EmitVectorAccessFallback(ctx, access, vaddr, offset, value, fallback, DoNotFastmemMarker{ctx.Location(), inst->GetName()}, [=, this] {
+        code.movq(value, source);
+    },
+                             {});
+}
+
+void AxxEmitX64::EmitVectorAccessFallback(AxxEmitContext& ctx, const void* access, Xbyak::Reg64 vaddr, s32 offset, Xbyak::Reg64 value, void (*fallback)(), const DoNotFastmemMarker& marker, std::function<void()> before, std::function<void()> after) {
+    FastmemPatchInfo patch{
+        .resume_rip = code.getCurr<u64>(),
+        .callback = 0,
+        .marker = marker,
+        .recompile = conf.recompile_on_fastmem_failure,
+    };
+    // Nothing here changes the processor's flags.
+    ctx.deferred_emits.emplace_back([=, this]() mutable {
+        patch.callback = code.getCurr<u64>();
+        code.push(value);
+        if (before) {
+            before();
+        }
+        if (offset != 0) {
+            code.lea(vaddr, ptr[vaddr + offset]);
+        }
+        code.call(mcl::bit_cast<const void*>(fallback));
+        if (offset != 0) {
+            code.lea(vaddr, ptr[vaddr - offset]);
+        }
+        if (after) {
+            after();
+        }
+        code.pop(value);
+        code.ret();
+        AddFastmemPatch(mcl::bit_cast<u64>(access), patch);
+    });
+}
+
 template<std::size_t bitsize, auto callback>
 void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
     // Ordered writes are full barriers and x64 loads are acquires, so only the atomicity of 128 bits needs a locked read.
     const bool needs_locked_read = ordered && bitsize == 128;
-    const auto fastmem_marker = ShouldFastmem(ctx, inst);
+    const InstructionFold& fold = ctx.folds.Of(inst);
+    if constexpr (bitsize == 32 || bitsize == 64) {
+        if (fold.is_vector) {
+            EmitVectorRead<bitsize>(ctx, inst, args);
+            return;
+        }
+    }
+    const std::optional<DoNotFastmemMarker> fastmem_marker = fold.is_direct_access ? DoNotFastmemMarker{ctx.Location(), inst->GetName()} : ShouldFastmem(ctx, inst);
 
     if (!conf.page_table && !fastmem_marker) {
         // Neither fastmem nor page table: Use callbacks
@@ -96,26 +198,30 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     if (fastmem_marker) {
         // Use fastmem
         bool require_abort_handling;
-        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
+        const auto src_ptr = fold.is_direct_access ? EmitDirectVAddr(ctx, vaddr, fold.address_offset) : EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
 
         const auto location = EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, needs_locked_read);
 
-        ctx.deferred_emits.emplace_back([=, this, &ctx] {
-            code.L(*abort);
-            code.call(wrapped_fn);
+        if (fold.is_direct_access) {
+            EmitDirectAccessFallback(ctx, location, vaddr, fold.address_offset, wrapped_fn, *fastmem_marker);
+        } else {
+            ctx.deferred_emits.emplace_back([=, this, &ctx] {
+                code.L(*abort);
+                code.call(wrapped_fn);
 
-            AddFastmemPatch(
-                mcl::bit_cast<u64>(location),
-                FastmemPatchInfo{
-                    mcl::bit_cast<u64>(code.getCurr()),
-                    mcl::bit_cast<u64>(wrapped_fn),
-                    *fastmem_marker,
-                    conf.recompile_on_fastmem_failure,
-                });
+                AddFastmemPatch(
+                    mcl::bit_cast<u64>(location),
+                    FastmemPatchInfo{
+                        mcl::bit_cast<u64>(code.getCurr()),
+                        mcl::bit_cast<u64>(wrapped_fn),
+                        *fastmem_marker,
+                        conf.recompile_on_fastmem_failure,
+                    });
 
-            EmitCheckMemoryAbort(ctx, inst, end.get());
-            code.jmp(*end, code.T_NEAR);
-        });
+                EmitCheckMemoryAbort(ctx, inst, end.get());
+                code.jmp(*end, code.T_NEAR);
+            });
+        }
     } else {
         // Use page table
         ASSERT(conf.page_table);
@@ -142,7 +248,14 @@ template<std::size_t bitsize, auto callback>
 void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
-    const auto fastmem_marker = ShouldFastmem(ctx, inst);
+    const InstructionFold& fold = ctx.folds.Of(inst);
+    if constexpr (bitsize == 32 || bitsize == 64) {
+        if (fold.is_direct_access && !ordered && args[2].IsInXmm()) {
+            EmitVectorWrite<bitsize>(ctx, inst, args);
+            return;
+        }
+    }
+    const std::optional<DoNotFastmemMarker> fastmem_marker = fold.is_direct_access ? DoNotFastmemMarker{ctx.Location(), inst->GetName()} : ShouldFastmem(ctx, inst);
 
     if (!conf.page_table && !fastmem_marker) {
         // Neither fastmem nor page table: Use callbacks
@@ -171,10 +284,16 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
         ctx.reg_alloc.ScratchGpr(HostLoc::RDX);
     }
 
-    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(args[1]);
+    Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(args[1]);
     const int value_idx = bitsize == 128
                             ? ctx.reg_alloc.UseXmm(args[2]).getIdx()
                             : (ordered ? ctx.reg_alloc.UseScratchGpr(args[2]).getIdx() : ctx.reg_alloc.UseGpr(args[2]).getIdx());
+    if (bitsize != 128 && fold.address_offset != 0 && value_idx == vaddr.getIdx()) {
+        // The fallback changes the address and needs the value as it is.
+        const Xbyak::Reg64 address = ctx.reg_alloc.ScratchGpr();
+        code.mov(address, vaddr);
+        vaddr = address;
+    }
 
     const auto wrapped_fn = write_fallbacks[std::make_tuple(ordered, bitsize, vaddr.getIdx(), value_idx)];
 
@@ -183,26 +302,30 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
     if (fastmem_marker) {
         // Use fastmem
         bool require_abort_handling;
-        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
+        const auto dest_ptr = fold.is_direct_access ? EmitDirectVAddr(ctx, vaddr, fold.address_offset) : EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
 
         const auto location = EmitWriteMemoryMov<bitsize>(code, dest_ptr, value_idx, ordered);
 
-        ctx.deferred_emits.emplace_back([=, this, &ctx] {
-            code.L(*abort);
-            code.call(wrapped_fn);
+        if (fold.is_direct_access) {
+            EmitDirectAccessFallback(ctx, location, vaddr, fold.address_offset, wrapped_fn, *fastmem_marker);
+        } else {
+            ctx.deferred_emits.emplace_back([=, this, &ctx] {
+                code.L(*abort);
+                code.call(wrapped_fn);
 
-            AddFastmemPatch(
-                mcl::bit_cast<u64>(location),
-                FastmemPatchInfo{
-                    mcl::bit_cast<u64>(code.getCurr()),
-                    mcl::bit_cast<u64>(wrapped_fn),
-                    *fastmem_marker,
-                    conf.recompile_on_fastmem_failure,
-                });
+                AddFastmemPatch(
+                    mcl::bit_cast<u64>(location),
+                    FastmemPatchInfo{
+                        mcl::bit_cast<u64>(code.getCurr()),
+                        mcl::bit_cast<u64>(wrapped_fn),
+                        *fastmem_marker,
+                        conf.recompile_on_fastmem_failure,
+                    });
 
-            EmitCheckMemoryAbort(ctx, inst, end.get());
-            code.jmp(*end, code.T_NEAR);
-        });
+                EmitCheckMemoryAbort(ctx, inst, end.get());
+                code.jmp(*end, code.T_NEAR);
+            });
+        }
     } else {
         // Use page table
         ASSERT(conf.page_table);
@@ -230,7 +353,7 @@ void AxxEmitX64::EmitExclusiveReadMemory(AxxEmitContext& ctx, IR::Inst* inst) {
 
         ctx.reg_alloc.HostCall(inst, {}, args[1]);
 
-        code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], u8(1));
+        code.mov(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], u8(1));
         EmitLoadUserConfig(code.ABI_PARAM1);
         if (ordered) {
             code.mfence();
@@ -248,7 +371,7 @@ void AxxEmitX64::EmitExclusiveReadMemory(AxxEmitContext& ctx, IR::Inst* inst) {
         ctx.reg_alloc.EndOfAllocScope();
         ctx.reg_alloc.HostCall(nullptr);
 
-        code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], u8(1));
+        code.mov(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], u8(1));
         EmitLoadUserConfig(code.ABI_PARAM1);
         ctx.reg_alloc.AllocStackSpace(16 + ABI_SHADOW_SPACE);
         code.lea(code.ABI_PARAM3, ptr[rsp + ABI_SHADOW_SPACE]);
@@ -288,9 +411,9 @@ void AxxEmitX64::EmitExclusiveWriteMemory(AxxEmitContext& ctx, IR::Inst* inst) {
     Xbyak::Label end;
 
     code.mov(code.ABI_RETURN, u32(1));
-    code.cmp(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], u8(0));
+    code.cmp(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], u8(0));
     code.je(end);
-    code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], u8(0));
+    code.mov(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], u8(0));
     EmitLoadUserConfig(code.ABI_PARAM1);
     if constexpr (bitsize != 128) {
         using T = mcl::unsigned_integer_of_size<bitsize>;
@@ -360,12 +483,12 @@ void AxxEmitX64::EmitExclusiveReadMemoryInline(AxxEmitContext& ctx, IR::Inst* in
     const bool by_value = bitsize != 128 && fastmem_marker && args[2].GetImmediateAccType() == IR::AccType::ATOMICBYVALUE;
 
     if (by_value) {
-        code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveByValue);
-        code.mov(qword[r15 + offsetof(AxxJitState, exclusive_address)], vaddr);
+        code.mov(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], ExclusiveByValue);
+        code.mov(qword[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_address)], vaddr);
     } else {
         EmitExclusiveLock(code, conf, tmp, tmp2.cvt32());
 
-        code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveMonitored);
+        code.mov(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], ExclusiveMonitored);
         EmitLoadMonitorAddressPointer(tmp);
         code.mov(qword[tmp], vaddr);
     }
@@ -402,7 +525,7 @@ void AxxEmitX64::EmitExclusiveReadMemoryInline(AxxEmitContext& ctx, IR::Inst* in
     }
 
     if (by_value) {
-        code.mov(qword[r15 + offsetof(AxxJitState, exclusive_value)], Xbyak::Reg64{value_idx});
+        code.mov(qword[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_value)], Xbyak::Reg64{value_idx});
     } else {
         EmitLoadMonitorValuePointer(tmp);
         EmitWriteMemoryMov<bitsize>(code, tmp, value_idx, false);
@@ -521,10 +644,10 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
         SharedLabel end = GenSharedLabel();
         Xbyak::Label reserved, unreserved;
 
-        code.cmp(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveByValue);
+        code.cmp(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], ExclusiveByValue);
         code.jne(monitored, code.T_NEAR);
-        code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveNone);
-        code.cmp(qword[r15 + offsetof(AxxJitState, exclusive_address)], vaddr);
+        code.mov(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], ExclusiveNone);
+        code.cmp(qword[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_address)], vaddr);
         code.jne(done, code.T_NEAR);
 
         // Monitored reservations of the address end before the write, as with a monitored write. One of this processor
@@ -540,7 +663,7 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
         EmitExclusiveTestAndClear(code, conf, vaddr, tmp, rax);
         code.L(unreserved);
 
-        code.mov(rax, qword[r15 + offsetof(AxxJitState, exclusive_value)]);
+        code.mov(rax, qword[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_value)]);
         emit_compare_and_swap(end);
         code.L(*end);
         code.jmp(done, code.T_NEAR);
@@ -551,14 +674,14 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
     EmitExclusiveLock(code, conf, tmp, eax);
 
     EmitLoadMonitorAddressPointer(tmp);
-    code.cmp(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveNone);
+    code.cmp(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], ExclusiveNone);
     code.je(*unlock, code.T_NEAR);
     code.cmp(qword[tmp], vaddr);
     code.jne(*unlock, code.T_NEAR);
 
     EmitExclusiveTestAndClear(code, conf, vaddr, tmp, rax);
 
-    code.mov(code.byte[r15 + offsetof(AxxJitState, exclusive_state)], ExclusiveNone);
+    code.mov(code.byte[r15 - AxxJitState::PointerBias + offsetof(AxxJitState, exclusive_state)], ExclusiveNone);
     EmitLoadMonitorValuePointer(tmp);
 
     if constexpr (bitsize == 128) {

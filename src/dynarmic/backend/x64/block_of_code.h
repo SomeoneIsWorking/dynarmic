@@ -53,6 +53,16 @@ public:
     void ClearCache();
     /// Emits from here on into `size` bytes at `begin`, an offset from the start of the code.
     void SetRegion(size_t begin, size_t size);
+    /// Emits into the back of the region until `LeaveCold`: what hardly ever runs, so that the rest lies closer together.
+    void EnterCold();
+    void LeaveCold();
+    /// Goes back to where both parts of the region were.
+    struct Cursor {
+        size_t hot;
+        size_t cold;
+    };
+    Cursor GetCursor() const { return {size_, cold_cursor}; }
+    void SetCursor(Cursor cursor);
     /// Calculates how much space is remaining to use.
     size_t SpaceRemaining() const;
     /// Ensure at least codesize bytes of code cache memory are committed at the current code_ptr.
@@ -188,6 +198,10 @@ private:
     bool prelude_complete = false;
     CodePtr code_begin = nullptr;
     size_t region_end;
+    /// Of the part of the region that is not being emitted into. Without a region there is no cold part.
+    size_t cold_cursor = 0;
+    size_t cold_end = 0;
+    bool is_in_cold = false;
 
 #ifdef _WIN32
     size_t committed_size = 0;

@@ -28,7 +28,7 @@ void BlockRegistry::Add(IR::LocationDescriptor location, Descriptor block, std::
     ASSERT(sites.size() + links.size() < no_link);
     for (const Link& link : links) {
         Entry& target = entries[link.target];
-        const LinkSite& site = sites.emplace_back(LinkSite{link.displacement_offset, target.last_link, link.is_address});
+        const LinkSite& site = sites.emplace_back(LinkSite{link.displacement_offset, link.fallback_offset, target.last_link, link.is_address});
         target.last_link = static_cast<u32>(sites.size() - 1);
         SetLink(site, target.entrypoint);
     }
@@ -56,12 +56,12 @@ void BlockRegistry::SetLinks(const Entry& entry) const {
 }
 
 void BlockRegistry::SetLink(const LinkSite& site, CodePtr entrypoint) const {
-    if (!entrypoint && site.is_address) {
-        entrypoint = unknown_block;
+    if (!entrypoint) {
+        entrypoint = site.is_address ? unknown_block : code + site.fallback_offset;
     }
     u8* const displacement = const_cast<u8*>(code) + site.displacement_offset;
     const u8* const next_instruction = displacement + sizeof(s32);
-    const s32 distance = entrypoint ? static_cast<s32>(static_cast<const u8*>(entrypoint) - next_instruction) : 0;
+    const s32 distance = static_cast<s32>(static_cast<const u8*>(entrypoint) - next_instruction);
     // Another thread may be running this code.
     std::atomic_ref{*reinterpret_cast<s32*>(displacement)}.store(distance, std::memory_order_release);
 }

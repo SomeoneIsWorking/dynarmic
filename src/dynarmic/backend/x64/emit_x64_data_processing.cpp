@@ -31,6 +31,10 @@ void EmitX64::EmitPack2x32To1x64(EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.DefineValue(inst, lo);
 }
 
+static bool IsZeroExtendedVector(const EmitContext& ctx, const IR::Value& value) {
+    return !value.IsImmediate() && ctx.folds.Of(value.GetInst()).is_vector;
+}
+
 void EmitX64::EmitPack2x64To1x128(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     const Xbyak::Reg64 lo = ctx.reg_alloc.UseGpr(args[0]);
@@ -106,6 +110,14 @@ void EmitX64::EmitMostSignificantBit(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitIsZero32(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (ctx.folds.Of(inst).is_flags_only) {
+        if (inst->GetArg(0).IsImmediate() || !ctx.flags.HoldResultOf(inst->GetArg(0).GetInst())) {
+            const Xbyak::Reg value = ctx.reg_alloc.UseGpr(args[0]).changeBit(32);
+            code.test(value, value);
+        }
+        ctx.flags.check_bit = IR::Cond::EQ;
+        return;
+    }
     const Xbyak::Reg32 result = ctx.reg_alloc.UseScratchGpr(args[0]).cvt32();
     // TODO: Flag optimization
     code.test(result, result);
@@ -116,6 +128,14 @@ void EmitX64::EmitIsZero32(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitIsZero64(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (ctx.folds.Of(inst).is_flags_only) {
+        if (inst->GetArg(0).IsImmediate() || !ctx.flags.HoldResultOf(inst->GetArg(0).GetInst())) {
+            const Xbyak::Reg value = ctx.reg_alloc.UseGpr(args[0]).changeBit(64);
+            code.test(value, value);
+        }
+        ctx.flags.check_bit = IR::Cond::EQ;
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(args[0]);
     // TODO: Flag optimization
     code.test(result, result);
@@ -126,6 +146,17 @@ void EmitX64::EmitIsZero64(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitTestBit(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (ctx.folds.Of(inst).is_flags_only) {
+        const Xbyak::Reg64 value = ctx.reg_alloc.UseGpr(args[0]);
+        const u8 bit = args[1].GetImmediateU8();
+        if (bit < 32) {
+            code.bt(value.cvt32(), bit);
+        } else {
+            code.bt(value, bit);
+        }
+        ctx.flags.check_bit = IR::Cond::CS;
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(args[0]);
     ASSERT(args[1].IsImmediate());
     // TODO: Flag optimization
@@ -142,9 +173,10 @@ static void EmitConditionalSelect(BlockOfCode& code, EmitContext& ctx, IR::Inst*
     const Xbyak::Reg then_ = ctx.reg_alloc.UseGpr(args[1]).changeBit(bitsize);
     const Xbyak::Reg else_ = ctx.reg_alloc.UseScratchGpr(args[2]).changeBit(bitsize);
 
-    LoadFlagsForCond(code, ctx.flags, args[0].GetImmediateCond());
+    const IR::Cond cond = args[0].GetImmediateCond();
+    const bool is_condition = cond != IR::Cond::AL && cond != IR::Cond::NV;
 
-    switch (args[0].GetImmediateCond()) {
+    switch (is_condition ? LoadFlagsForCond(code, ctx.flags, cond) : cond) {
     case IR::Cond::EQ:
         code.cmovz(else_, then_);
         break;
@@ -924,13 +956,12 @@ static void EmitAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     auto& carry_in = args[2];
 
-    // Consider using LEA.
-    if (!carry_inst && !overflow_inst && !nzcv_inst && carry_in.IsImmediate() && !carry_in.GetImmediateU1()) {
+    if (IsAddressComputation(*inst)) {
         if (args[1].IsImmediate() && args[1].FitsInImmediateS32()) {
             const Xbyak::Reg op1 = ctx.reg_alloc.UseGpr(args[0]).changeBit(bitsize);
             const Xbyak::Reg result = ctx.reg_alloc.ScratchGpr().changeBit(bitsize);
 
-            code.lea(result, code.ptr[op1 + args[1].GetImmediateS32()]);
+            code.lea(result, code.ptr[op1.cvt64() + args[1].GetImmediateS32()]);
 
             ctx.reg_alloc.DefineValue(inst, result);
         } else {
@@ -938,19 +969,22 @@ static void EmitAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
             const Xbyak::Reg op2 = ctx.reg_alloc.UseGpr(args[1]).changeBit(bitsize);
             const Xbyak::Reg result = ctx.reg_alloc.ScratchGpr().changeBit(bitsize);
 
-            code.lea(result, code.ptr[op1 + op2]);
+            code.lea(result, code.ptr[op1.cvt64() + op2.cvt64() * (1 << ctx.folds.Of(inst).index_shift)]);
 
             ctx.reg_alloc.DefineValue(inst, result);
         }
         return;
     }
 
-    const Xbyak::Reg64 nzcv = DoNZCV(code, ctx.reg_alloc, nzcv_inst);
+    const bool is_flags_only = nzcv_inst && ctx.folds.Of(nzcv_inst).is_flags_only;
+    const Xbyak::Reg64 nzcv = DoNZCV(code, ctx.reg_alloc, is_flags_only ? nullptr : nzcv_inst);
     const Xbyak::Reg result = ctx.reg_alloc.UseScratchGpr(args[0]).changeBit(bitsize);
     const Xbyak::Reg8 carry = DoCarry(ctx.reg_alloc, carry_in, carry_inst);
     const Xbyak::Reg8 overflow = overflow_inst ? ctx.reg_alloc.ScratchGpr().cvt8() : Xbyak::Reg8{-1};
 
-    if (args[1].IsImmediate() && args[1].GetType() == IR::Type::U32) {
+    if (carry_in.IsImmediate() && !carry_in.GetImmediateU1() && args[1].FitsInImmediateS32()) {
+        code.add(result, u32(args[1].GetImmediateS32()));
+    } else if (args[1].IsImmediate() && args[1].GetType() == IR::Type::U32) {
         const u32 op_arg = args[1].GetImmediateU32();
         if (carry_in.IsImmediate()) {
             if (carry_in.GetImmediateU1()) {
@@ -979,7 +1013,9 @@ static void EmitAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
         }
     }
 
-    if (nzcv_inst) {
+    if (is_flags_only) {
+        ctx.flags.SetToOnly(nzcv_inst, false);
+    } else if (nzcv_inst) {
         code.lahf();
         code.seto(code.al);
         ctx.reg_alloc.DefineValue(nzcv_inst, nzcv);
@@ -1014,18 +1050,18 @@ static void EmitSub(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
     auto& carry_in = args[2];
     const bool is_cmp = inst->UseCount() == size_t(!!carry_inst + !!overflow_inst + !!nzcv_inst) && carry_in.IsImmediate() && carry_in.GetImmediateU1();
 
-    // Consider using LEA.
-    if (!carry_inst && !overflow_inst && !nzcv_inst && carry_in.IsImmediate() && carry_in.GetImmediateU1() && args[1].IsImmediate() && args[1].FitsInImmediateS32() && args[1].GetImmediateS32() != 0xffff'ffff'8000'0000) {
+    if (IsAddressComputation(*inst)) {
         const Xbyak::Reg op1 = ctx.reg_alloc.UseGpr(args[0]).changeBit(bitsize);
         const Xbyak::Reg result = ctx.reg_alloc.ScratchGpr().changeBit(bitsize);
 
-        code.lea(result, code.ptr[op1 - args[1].GetImmediateS32()]);
+        code.lea(result, code.ptr[op1.cvt64() - args[1].GetImmediateS32()]);
 
         ctx.reg_alloc.DefineValue(inst, result);
         return;
     }
 
-    const Xbyak::Reg64 nzcv = DoNZCV(code, ctx.reg_alloc, nzcv_inst);
+    const bool is_flags_only = nzcv_inst && ctx.folds.Of(nzcv_inst).is_flags_only;
+    const Xbyak::Reg64 nzcv = DoNZCV(code, ctx.reg_alloc, is_flags_only ? nullptr : nzcv_inst);
     const Xbyak::Reg result = (is_cmp ? ctx.reg_alloc.UseGpr(args[0]) : ctx.reg_alloc.UseScratchGpr(args[0])).changeBit(bitsize);
     const Xbyak::Reg8 carry = DoCarry(ctx.reg_alloc, carry_in, carry_inst);
     const Xbyak::Reg8 overflow = overflow_inst ? ctx.reg_alloc.ScratchGpr().cvt8() : Xbyak::Reg8{-1};
@@ -1035,7 +1071,11 @@ static void EmitSub(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
     bool invert_output_carry = true;
 
     if (is_cmp) {
-        if (args[1].IsImmediate() && args[1].GetType() == IR::Type::U32) {
+        if (args[1].IsImmediate() && args[1].GetImmediateU64() == 0) {
+            code.test(result, result);
+        } else if (args[1].FitsInImmediateS32()) {
+            code.cmp(result, u32(args[1].GetImmediateS32()));
+        } else if (args[1].IsImmediate() && args[1].GetType() == IR::Type::U32) {
             const u32 op_arg = args[1].GetImmediateU32();
             code.cmp(result, op_arg);
         } else {
@@ -1043,6 +1083,8 @@ static void EmitSub(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
             op_arg.setBit(bitsize);
             code.cmp(result, *op_arg);
         }
+    } else if (carry_in.IsImmediate() && carry_in.GetImmediateU1() && args[1].FitsInImmediateS32()) {
+        code.sub(result, u32(args[1].GetImmediateS32()));
     } else if (args[1].IsImmediate() && args[1].GetType() == IR::Type::U32) {
         const u32 op_arg = args[1].GetImmediateU32();
         if (carry_in.IsImmediate()) {
@@ -1074,7 +1116,9 @@ static void EmitSub(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
         }
     }
 
-    if (nzcv_inst) {
+    if (is_flags_only) {
+        ctx.flags.SetToOnly(nzcv_inst, invert_output_carry);
+    } else if (nzcv_inst) {
         if (invert_output_carry) {
             code.cmc();
         }
@@ -1524,6 +1568,25 @@ void EmitX64::EmitZeroExtendHalfToLong(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (ctx.folds.Of(inst).is_vector) {
+        if (IsZeroExtendedVector(ctx, inst->GetArg(0))) {
+            ctx.reg_alloc.DefineValue(inst, args[0]);
+            return;
+        }
+        if (args[0].IsInXmm()) {
+            const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(args[0]);
+            const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm();
+            code.xorps(result, result);
+            code.movss(result, source);
+            ctx.reg_alloc.DefineValue(inst, result);
+            return;
+        }
+        const Xbyak::Reg64 source = ctx.reg_alloc.UseGpr(args[0]);
+        const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm();
+        code.movd(result, source.cvt32());
+        ctx.reg_alloc.DefineValue(inst, result);
+        return;
+    }
     if (ctx.reg_alloc.IsZeroExtendedInGpr(args[0])) {
         ctx.reg_alloc.DefineValue(inst, args[0]);
         return;
@@ -1535,6 +1598,10 @@ void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitZeroExtendLongToQuad(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (IsZeroExtendedVector(ctx, inst->GetArg(0))) {
+        ctx.reg_alloc.DefineValue(inst, args[0]);
+        return;
+    }
     if (args[0].IsInGpr()) {
         const Xbyak::Reg64 source = ctx.reg_alloc.UseGpr(args[0]);
         const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm();

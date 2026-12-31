@@ -31,6 +31,7 @@ public:
     struct Link {
         u32 displacement_offset;  // From the start of the code
         bool is_address;          // Of an instruction that takes the block's address; a jump otherwise
+        u32 fallback_offset;      // Where a jump goes while the block is not there
         IR::LocationDescriptor target;
     };
 
@@ -56,6 +57,7 @@ private:
     static constexpr u32 no_link = 0x7FFF'FFFF;
     struct LinkSite {
         u32 displacement_offset;
+        u32 fallback_offset;
         u32 previous : 31;  // Of the same target
         u32 is_address : 1;
     };
